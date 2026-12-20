@@ -77,7 +77,13 @@ assert.equal(r.data.place, 1);
 r = await a('PUT', 'games/' + dailyA.id, { moves: mA.moveLog });
 assert.equal(r.status, 409, 'finished games are locked');
 
-r = await b('POST', 'daily/start', { day });
+// Bo answers Ann's daily challenge link.
+r = await anon('GET', 'daily/vs/' + dailyA.id);
+assert.equal(r.status, 200);
+assert.equal(r.data.host.total, mA.total);
+assert.equal(r.data.host.name, 'Ann' + tag);
+assert.ok(!('moves' in r.data.host) && !('seed' in r.data), 'a challenge doesn’t leak the deck');
+r = await b('POST', 'daily/start', { day, via: dailyA.id });
 const dailyB = r.data.game;
 assert.equal(dailyB.seed, dailyA.seed, 'everyone gets the same daily deck');
 r = await b('GET', 'games/' + dailyA.id);
@@ -90,6 +96,19 @@ assert.equal(r.status, 200);
 r = await b('GET', 'games/' + dailyA.id);
 assert.equal(r.status, 200, 'replays unlock after playing');
 assert.equal(r.data.game.moves, mA.moveLog);
+
+r = await b('GET', 'daily/vs/' + dailyA.id);
+assert.equal(r.data.entries.length, 2, 'both sides of the daily challenge show up');
+assert.equal(r.data.mine.id, dailyB.id);
+r = await a('GET', 'daily/duels?day=' + day);
+assert.equal(r.data.duels.length, 1);
+assert.ok(r.data.duels[0].mine && r.data.duels[0].entries.length === 2, 'the challenger sees who answered');
+r = await b('GET', 'daily/duels?day=' + day);
+assert.ok(!r.data.duels.find(d => d.host === dailyA.id).mine);
+r = await a('POST', `daily/vs/${dailyA.id}/join`);
+assert.equal((await a('GET', 'daily/vs/' + dailyA.id)).data.entries.length, 2, 'can’t answer your own challenge');
+r = await anon('GET', 'daily/vs/nosuchgame12');
+assert.equal(r.status, 404);
 
 r = await anon('GET', 'board/daily?day=' + day);
 const names = r.data.entries.map(e => e.name);

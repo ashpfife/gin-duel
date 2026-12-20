@@ -108,3 +108,8 @@ test('challenge codes round-trip', () => {
   const data = { seed: 'k3j', numHands: 3, level: 'hard', players: [{ name: 'Ash ♥', moves: '0A_1B!_0C' }] };
   assert.deepEqual(decodeChallenge(encodeChallenge(data)), data);
 });
+
+test('daily challenge links carry the day', () => {
+  const data = { seed: 'daily-2026-12-20', numHands: 3, level: 'medium', players: [{ name: 'Pop', moves: '0A' }], day: '2026-12-20' };
+  assert.deepEqual(decodeChallenge(encodeChallenge(data)), data);
+});

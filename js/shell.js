@@ -1,6 +1,7 @@
 // Page shell: header, mounting screens, navigation helpers.
 import { session } from './session.js';
-import { esc, userBadge, $ } from './ui.js';
+import { esc, userBadge, applyTextSize, toast, $ } from './ui.js';
+import { settings } from './store.js';
 
 let router = () => {};
 export const setRouter = fn => { router = fn; };
@@ -40,6 +41,8 @@ export function header(active = '') {
       ${link('#/board', 'Leaderboard', 'board')}
       ${link('#/rules', 'Rules', 'rules')}
     </nav>
+    <button type="button" class="btn ghost textsize" id="textSize" aria-pressed="${settings.get('big') ? 'true' : 'false'}"
+      title="${settings.get('big') ? 'Normal text size' : 'Larger text and cards'}">A<small>A</small></button>
     ${u
       ? `<a class="userchip ${active === 'me' ? 'on' : ''}" href="#/me">${userBadge(u.name, 'sm')}<span>${esc(u.name)}</span></a>`
       : `<a class="userchip guest ${active === 'me' ? 'on' : ''}" href="${session.online ? '#/login' : '#/me'}">${session.online ? 'Sign in' : 'Guest'}</a>`}
@@ -49,6 +52,13 @@ export function header(active = '') {
 export function mount(html, { active = '', bare = false, keepScroll = false } = {}) {
   const app = document.getElementById('app');
   app.innerHTML = `${bare ? '' : header(active)}<main id="view" class="view">${html}</main>`;
+  $('#textSize')?.addEventListener('click', e => {
+    const big = !settings.get('big');
+    settings.set('big', big);
+    applyTextSize(big);
+    e.currentTarget.setAttribute('aria-pressed', String(big));
+    toast(big ? 'Larger text is on.' : 'Normal text size.');
+  });
   if (!keepScroll) window.scrollTo(0, 0);
   return $('#view');
 }

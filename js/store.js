@@ -17,7 +17,7 @@ export const store = {
 };
 
 // ---- settings
-const DEFAULTS = { sound: true, speed: 'normal', sort: 'suit', name: '' };
+const DEFAULTS = { sound: true, speed: 'normal', sort: 'suit', name: '', big: false };
 export const settings = {
   get(k) { return { ...DEFAULTS, ...store.get('settings', {}) }[k]; },
   set(k, v) { store.set('settings', { ...DEFAULTS, ...store.get('settings', {}), [k]: v }); },

@@ -2,7 +2,7 @@
 import { mount, go, replace, navId, stale, loading } from '../shell.js';
 import { session } from '../session.js';
 import { api } from '../api.js';
-import { settings } from '../store.js';
+import { settings, store } from '../store.js';
 import { label } from '../cards.js';
 import { analyze } from '../melds.js';
 import { restoreMatch, KNOCK_LIMIT } from '../engine.js';
@@ -13,7 +13,7 @@ import { loadGame, startDaily, saveMoves, finishGame } from '../games.js';
 import { play as sfx } from '../sound.js';
 import {
   esc, signed, plural, tone, cardHtml, backHtml, groupsHtml, avatarHtml, userBadge,
-  resultSentence, toast, $, $$,
+  resultSentence, toast, celebrate, $, $$,
 } from '../ui.js';
 
 const SPEED = { relaxed: 1.5, normal: 1, fast: 0.45 };
@@ -68,7 +68,9 @@ async function loadTarget() {
       entries = verifyPlayers(game.seed, game.hands, game.rivals || [], game.level).filter(p => p.valid)
         .map(p => ({ name: p.name, total: p.total }));
     } else if (game.source === 'server' && game.mode === 'daily') {
-      entries = (await api.get('board/daily?day=' + game.day)).entries;
+      // Answering someone's daily challenge: their score is the one to beat.
+      const vs = store.get('vs.' + game.day);
+      entries = vs ? [{ name: vs.name, total: vs.total }] : (await api.get('board/daily?day=' + game.day)).entries;
     } else if (game.source === 'server' && game.challenge) {
       entries = (await api.get('challenges/' + game.challenge)).entries;
     }
@@ -134,6 +136,7 @@ function scheduleBot() {
 
 function handEndSound() {
   const r = S.match.hand.result;
+  if (r.winner === 'player') later(() => celebrate(r.type === 'gin' ? 1.6 : r.type === 'undercut' ? 1.2 : .7), 150);
   later(() => sfx(r.type === 'gin' && r.winner === 'player' ? 'gin' : r.playerScore > 0 ? 'win' : r.playerScore < 0 ? 'lose' : 'discard'), 250);
 }
 
@@ -159,7 +162,12 @@ function onCard(c) {
   const h = S.match.hand;
   if (!myTurn() || h.phase !== 'discard') return;
   if (!h.canDiscard(c)) { toast('You can’t throw back the card you just picked up.'); return; }
-  if (S.selected === c) { doDiscard(false); return; }
+  if (S.selected === c) {
+    // Don't let a double tap throw away a winning hand: ask with the buttons instead.
+    if (h.canKnockWith(c)) { toast(h.deadwoodAfterDiscard(c) === 0 ? 'Tap “Go gin!” to finish the hand, or throw it away to keep playing.' : 'Tap “Knock now?” to end the hand, or throw it away to keep playing.'); return; }
+    doDiscard(false);
+    return;
+  }
   S.selected = c;
   sfx('select');
   draw();
@@ -291,6 +299,13 @@ function draw(fx = {}) {
   const pile = h.discardPile;
   const sugDraw = suggestion && suggestion.type === 'draw' ? suggestion.source : null;
   const hintsAllowed = game.mode !== 'daily';
+  // Can any discard end the hand? Then say so in plain words.
+  let knockable = null;
+  if (canPick && selected == null) {
+    const outs = hand.filter(c => h.canDiscard(c) && h.canKnockWith(c));
+    if (outs.length) knockable = outs.some(c => h.deadwoodAfterDiscard(c) === 0) ? 'gin' : 'knock';
+  }
+  const coarse = matchMedia('(pointer: coarse)').matches;
 
   const view = mount(`
   <section class="game ${p.hue}">
@@ -346,10 +361,11 @@ function draw(fx = {}) {
       </div>
       <div class="actions">
         ${canPick && selected != null ? `
-          <button type="button" class="btn" id="discardBtn">Discard ${label(selected)}</button>
-          ${canKnock ? `<button type="button" class="btn primary glow" id="knockBtn">${after === 0 ? 'Gin!' : `Knock with ${after}`}</button>` : ''}`
-          : canPick ? '<span class="hint">Tap a card to select it, tap again to discard.</span>'
-          : canDraw ? '<span class="hint">Tap the stock or the discard pile. <kbd>S</kbd> / <kbd>D</kbd></span>' : ''}
+          <button type="button" class="btn" id="discardBtn">Throw away the ${label(selected)}</button>
+          ${canKnock ? `<button type="button" class="btn primary glow knock" id="knockBtn">${after === 0 ? 'Go gin!' : 'Knock now?'}<small>${after === 0 ? 'no deadwood: 25-point bonus' : `you’d have ${after} deadwood`}</small></button>` : ''}`
+          : canPick && knockable ? `<span class="nudge">${knockable === 'gin' ? 'You can go gin! Tap the card to throw away.' : 'You can knock! Tap the card to throw away.'}</span>`
+          : canPick ? '<span class="hint">Tap the card you want to throw away.</span>'
+          : canDraw ? `<span class="hint">Tap the deck or the face-up card.${coarse ? '' : ' <kbd>S</kbd> / <kbd>D</kbd>'}</span>` : ''}
       </div>
     </div>
   </section>
@@ -367,7 +383,14 @@ function draw(fx = {}) {
   $('#discardBtn', view)?.addEventListener('click', () => doDiscard(false));
   $('#knockBtn', view)?.addEventListener('click', () => doDiscard(true));
   $('#nextBtn')?.addEventListener('click', nextHand);
-  $('#nextBtn')?.focus();
+  $('#nextBtn')?.focus({ preventScroll: true });
+}
+
+function stampHtml(r) {
+  if (r.type === 'dead') return '';
+  const word = { gin: 'GIN', undercut: 'UNDERCUT', knock: 'KNOCK' }[r.type];
+  const lost = r.winner !== 'player';
+  return `<div class="burst ${r.type} ${lost ? 'lost' : ''}" aria-hidden="true">${word}</div>`;
 }
 
 function handOverHtml(h) {
@@ -389,7 +412,7 @@ function handOverHtml(h) {
   const runningAfter = match.total + r.playerScore;
   return `<div class="overlay"><div class="modal tone-${t} ${r.type}" role="dialog" aria-labelledby="hoTitle">
     <p class="eyebrow">Hand ${h.index + 1} of ${match.numHands}</p>
-    ${r.type === 'gin' ? '<div class="burst" aria-hidden="true">GIN</div>' : ''}
+    ${stampHtml(r)}
     <h2 id="hoTitle">${esc(resultSentence(r, p.name))}</h2>
     <p class="hand-score">This hand <b class="${t}">${signed(r.playerScore)}</b></p>
     ${side('player', S.name, userBadge(S.name, 'xs'))}

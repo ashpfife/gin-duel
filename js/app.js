@@ -1,6 +1,8 @@
 // Page shell and router. Screens live in js/screens/; each one renders into
 // #view and may return a cleanup function (to stop timers) for when we leave.
 import { session } from './session.js';
+import { settings } from './store.js';
+import { applyTextSize } from './ui.js';
 import { setRouter, replace, loading, errorScreen, bumpNav } from './shell.js';
 import * as home from './screens/home.js';
 import * as auth from './screens/auth.js';
@@ -21,6 +23,7 @@ const ROUTES = [
   [/^#\/done\/(\w+)$/, id => results.render(id)],
   [/^#\/watch\/(\w+)(?:\/(\d+))?$/, (id, h) => watch.render(id, Number(h || 0))],
   [/^#\/c\/([a-z0-9]+)$/, code => challenge.render(code)],
+  [/^#\/vs\/([a-z0-9]+)$/, id => challenge.renderDaily(id)],
   [/^#c=([A-Za-z0-9_-]+)/, blob => challenge.renderLink(blob)],
   [/^#\/board(?:\/(week|\d{4}-\d{2}-\d{2}))?$/, d => board.render(d)],
   [/^#\/me$/, () => profile.render()],
@@ -50,6 +53,7 @@ export async function route() {
 }
 
 async function start() {
+  applyTextSize(settings.get('big'));
   setRouter(route);
   loading('Taking a seat…');
   await session.init();

@@ -23,6 +23,9 @@
      GET  /api/gin/board/daily?day=           daily leaderboard
      GET  /api/gin/board/week?day=            seven-day leaderboard
      GET  /api/gin/challenges/:id             challenge standings
+     GET  /api/gin/daily/vs/:gameId           a daily challenge: someone's finished daily, to beat
+     POST /api/gin/daily/vs/:gameId/join      put my finished daily into that head-to-head
+     GET  /api/gin/daily/duels?day=           my daily head-to-heads for a day
      GET  /api/gin/stats                      my lifetime stats */
 
 import { DurableObject } from 'cloudflare:workers';
@@ -144,6 +147,15 @@ export class GinDuelStore extends DurableObject {
       CREATE INDEX IF NOT EXISTS games_day ON games (day, status);
       CREATE INDEX IF NOT EXISTS games_challenge ON games (challenge, status);
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      -- Daily challenges: "host" is the challenger's daily game, "game" the
+      -- daily game of someone who took the challenge on the same day.
+      CREATE TABLE IF NOT EXISTS daily_rivals (
+        host TEXT NOT NULL,
+        game TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        PRIMARY KEY (host, game)
+      );
+      CREATE INDEX IF NOT EXISTS daily_rivals_game ON daily_rivals (game);
     `);
     this.hits = new Map();
   }
@@ -209,12 +221,13 @@ export class GinDuelStore extends DurableObject {
   }
 
   standings(where, binding, me) {
+    const binds = Array.isArray(binding) ? binding : [binding];
     const rows = this.all(
       `SELECT g.id, g.total, g.summary, g.hints, g.finished, u.name, u.id AS uid
        FROM games g JOIN users u ON u.id = g.user_id
        WHERE ${where} AND g.status = 'done'
        ORDER BY g.total DESC, g.hints ASC, g.finished ASC LIMIT 200`,
-      binding,
+      ...binds,
     );
     let place = 0, prev = null;
     return rows.map((r, i) => {
@@ -252,6 +265,9 @@ export class GinDuelStore extends DurableObject {
       if (path === 'me' && method === 'GET') return json({ user: me });
       if (path === 'daily' && method === 'GET') return this.daily(url, me);
       if (path === 'daily/start' && method === 'POST') return this.startDaily(body, me);
+      if (path === 'daily/duels' && method === 'GET') return this.dailyDuels(url, me);
+      if (seg[0] === 'daily' && seg[1] === 'vs' && seg.length === 3 && method === 'GET') return this.dailyVs(seg[2], me);
+      if (seg[0] === 'daily' && seg[1] === 'vs' && seg.length === 4 && seg[3] === 'join' && method === 'POST') return this.joinVs(seg[2], me);
       if (path === 'games' && method === 'POST') return this.newGame(body, me);
       if (path === 'games' && method === 'GET') return this.myGames(url, me);
       if (seg[0] === 'games' && seg.length === 2 && method === 'GET') return this.getGame(seg[1], me);
@@ -313,7 +329,7 @@ export class GinDuelStore extends DurableObject {
     return json({ day, level: dailyLevel(day), hands: DAILY_HANDS, playable: playableDay(day), players: count, game: mine ? this.gameOut(mine) : null });
   }
 
-  async startDaily({ day }, me) {
+  async startDaily({ day, via }, me) {
     if (!me) return fail(401, 'Sign in to play the ranked daily.');
     if (!playableDay(day)) return fail(400, 'That daily deal is closed.');
     let g = this.first("SELECT * FROM games WHERE user_id = ? AND mode = 'daily' AND day = ?", me.id, day);
@@ -324,7 +340,66 @@ export class GinDuelStore extends DurableObject {
         VALUES (?, ?, 'daily', ?, ?, ?, ?, ?, ?)`, id, me.id, await this.dailySeed(day), DAILY_HANDS, dailyLevel(day), day, now, now);
       g = this.first('SELECT * FROM games WHERE id = ?', id);
     }
+    if (typeof via === 'string') this.linkRival(via, g, me);
     return json({ game: this.gameOut(g) });
+  }
+
+  // ---------------------------------------------------------------- daily challenges
+  // Someone finishes the daily and sends #/vs/<their game id>. Whoever opens it
+  // plays the same day's deck; afterwards both see each other's score.
+  hostGame(id) {
+    const h = this.first("SELECT g.*, u.name FROM games g JOIN users u ON u.id = g.user_id WHERE g.id = ? AND g.mode = 'daily'", String(id));
+    return h && h.status === 'done' ? h : null;
+  }
+
+  linkRival(hostId, g, me) {
+    const h = this.hostGame(hostId);
+    if (!h || h.day !== g.day || h.user_id === me.id) return false;
+    this.run('INSERT OR IGNORE INTO daily_rivals (host, game, created) VALUES (?, ?, ?)', h.id, g.id, Date.now());
+    return true;
+  }
+
+  vsEntries(hostId, me) {
+    return this.standings('(g.id = ? OR g.id IN (SELECT game FROM daily_rivals WHERE host = ?))', [hostId, hostId], me);
+  }
+
+  dailyVs(id, me) {
+    const h = this.hostGame(id);
+    if (!h) return fail(404, 'That daily challenge doesn’t exist.');
+    const mine = me ? this.first("SELECT id, status FROM games WHERE user_id = ? AND mode = 'daily' AND day = ?", me.id, h.day) : null;
+    return json({
+      host: { name: h.name, game: h.id, total: h.total, summary: JSON.parse(h.summary), me: me ? h.user_id === me.id : false },
+      day: h.day, level: h.level, hands: h.hands, playable: playableDay(h.day),
+      mine, canWatch: !!(mine && mine.status === 'done') || dayNumber(h.day) < dayNumber(utcToday()) - 1,
+      entries: this.vsEntries(h.id, me),
+    });
+  }
+
+  joinVs(id, me) {
+    if (!me) return fail(401, 'Sign in first.');
+    const h = this.hostGame(id);
+    if (!h) return fail(404, 'That daily challenge doesn’t exist.');
+    const g = this.first("SELECT * FROM games WHERE user_id = ? AND mode = 'daily' AND day = ?", me.id, h.day);
+    if (!g) return fail(404, 'Play that day’s deal first.');
+    this.linkRival(h.id, g, me);
+    return json({ ok: true });
+  }
+
+  // Every head-to-head my daily game is part of: the ones I sent, and the ones I answered.
+  dailyDuels(url, me) {
+    if (!me) return fail(401, 'Sign in to see your duels.');
+    const day = url.searchParams.get('day') || utcToday();
+    if (!isDay(day)) return fail(400, 'Bad day.');
+    const g = this.first("SELECT id, status FROM games WHERE user_id = ? AND mode = 'daily' AND day = ?", me.id, day);
+    if (!g) return json({ day, duels: [] });
+    const hosts = [g.id, ...this.all('SELECT host FROM daily_rivals WHERE game = ? ORDER BY created', g.id).map(r => r.host)];
+    const duels = [];
+    for (const hid of hosts) {
+      const h = this.hostGame(hid);
+      if (!h) continue;
+      duels.push({ host: h.id, mine: hid === g.id, hostName: h.name, entries: this.vsEntries(h.id, me) });
+    }
+    return json({ day, duels });
   }
 
   // ---------------------------------------------------------------- games

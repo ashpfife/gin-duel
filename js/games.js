@@ -26,9 +26,10 @@ export async function loadGame(id) {
   return g;
 }
 
-export async function startDaily(day) {
+// `via`: the game id of a daily challenge being answered, if any.
+export async function startDaily(day, via = null) {
   if (session.user) {
-    const { game } = await api.post('daily/start', { day });
+    const { game } = await api.post('daily/start', via ? { day, via } : { day });
     return fromServer(game);
   }
   const existing = localGames.find(g => g.mode === 'daily' && g.day === day);

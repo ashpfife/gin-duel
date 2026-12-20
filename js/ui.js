@@ -110,12 +110,12 @@ export async function copyText(text, okMsg = 'Copied.') {
   catch { toast('Couldn’t copy automatically. Select the text and copy it.'); return false; }
 }
 
-export function shareOrCopy({ title, text, url }) {
+export function shareOrCopy({ title, text, url }, okMsg = 'Copied, ready to paste.') {
   if (navigator.share) {
     navigator.share({ title, text, url }).catch(() => {});
     return;
   }
-  copyText(url ? `${text}\n${url}` : text, 'Copied, ready to paste.');
+  copyText(url ? `${text}\n${url}` : text, okMsg);
 }
 
 export function rulesHtml() {
@@ -128,4 +128,36 @@ export function rulesHtml() {
     <li>If the stock gets down to 2 cards, the hand is dead and nobody scores.</li>
     <li><b>Your score</b> is the points you win minus the points the bot wins, over every hand of the game.</li>
   </ul>`;
+}
+
+// A shower of card suits for the big moments (gin, a win). Lighter when the
+// player prefers less motion.
+export function celebrate(strength = 1) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const box = document.createElement('div');
+  box.className = 'confetti';
+  box.setAttribute('aria-hidden', 'true');
+  const suits = ['♠', '♥', '♦', '♣'];
+  const colors = ['#f3dca6', '#d6b26e', '#ff917c', '#fbf6ea', '#7ad9a6'];
+  const n = Math.round(34 * strength);
+  for (let i = 0; i < n; i++) {
+    const el = document.createElement('i');
+    el.textContent = suits[i % 4];
+    el.style.left = `${Math.random() * 100}%`;
+    el.style.color = colors[i % colors.length];
+    el.style.fontSize = `${18 + Math.random() * 26}px`;
+    el.style.setProperty('--x', `${(Math.random() - .5) * 220}px`);
+    el.style.setProperty('--r', `${(Math.random() - .5) * 900}deg`);
+    el.style.setProperty('--d', `${Math.random() * .7}s`);
+    el.style.setProperty('--t', `${2.2 + Math.random() * 1.6}s`);
+    box.appendChild(el);
+  }
+  document.body.appendChild(box);
+  setTimeout(() => box.remove(), 4800);
+  try { navigator.vibrate?.(strength > 1 ? [40, 60, 40, 60, 120] : [40, 50, 60]); } catch { /* not supported */ }
+}
+
+// Larger text and cards, remembered on this device.
+export function applyTextSize(big) {
+  document.documentElement.classList.toggle('big', !!big);
 }

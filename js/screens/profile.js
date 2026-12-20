@@ -8,7 +8,7 @@ import { localDay } from '../daily.js';
 import { PERSONAS } from '../personas.js';
 import { listGames } from '../games.js';
 import { gameRow } from './home.js';
-import { esc, signed, tone, avatarHtml, userBadge, fmtDate, toast, $, $$ } from '../ui.js';
+import { esc, signed, tone, avatarHtml, userBadge, fmtDate, toast, applyTextSize, $, $$ } from '../ui.js';
 
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 
@@ -82,6 +82,7 @@ export async function render() {
     <h3 class="rule-title"><span>Settings</span></h3>
     <form class="settings" id="settings">
       <label class="switch"><input type="checkbox" name="sound" ${settings.get('sound') ? 'checked' : ''}><span>Sound effects</span></label>
+      <label class="switch"><input type="checkbox" name="big" ${settings.get('big') ? 'checked' : ''}><span>Larger text and cards</span></label>
       <div class="field"><span>Bot speed</span>
         <div class="seg" role="radiogroup" aria-label="Bot speed">
         ${['relaxed', 'normal', 'fast'].map(s => `<label><input type="radio" name="speed" value="${s}" ${settings.get('speed') === s ? 'checked' : ''}><span>${s}</span></label>`).join('')}
@@ -98,6 +99,8 @@ export async function render() {
   const form = $('#settings', view);
   form.addEventListener('change', () => {
     settings.set('sound', form.sound.checked);
+    settings.set('big', form.big.checked);
+    applyTextSize(form.big.checked);
     settings.set('speed', form.speed.value);
     if (form.name) settings.set('name', form.name.value.trim().slice(0, 24));
     toast('Saved.');

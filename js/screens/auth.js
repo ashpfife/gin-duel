@@ -5,9 +5,9 @@ import { store } from '../store.js';
 import { esc, toast, $ } from '../ui.js';
 
 // Where to go after signing in (set by screens that need an account).
-export function needAccount(returnTo) {
+export function needAccount(returnTo, mode = 'login') {
   store.set('returnTo', returnTo);
-  go('#/login');
+  go(mode === 'signup' ? '#/signup' : '#/login');
 }
 
 export function render(mode) {

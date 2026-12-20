@@ -10,10 +10,12 @@ Mirror: https://ashpfife.github.io/gin-duel/ (has no server, so it runs in guest
 - **Three bots.** Lulu (easy) knocks early and takes chances. Fitz (medium) plays solid gin. The Baroness (hard) reads what you pick up and throw away, avoids feeding your melds, and picks the best moment to knock by simulating possible hands.
 - **Accounts.** Sign up with a username and password. Your games are saved on the server, so you can resume a game on any device, and your history, stats and achievements stay with you.
 - **Daily deck.** One 3-hand game a day on the same deck for everyone, with a leaderboard for the day and for the week. The bot changes from day to day. The coach is off, you get one attempt, and signed-in players' daily decks are kept secret until the game starts.
+- **Daily challenges.** After the daily, "Challenge a friend" sends a link with your score to beat. Whoever opens it plays the same day's deck, and afterwards you both see a head-to-head table.
 - **Custom duels and challenge links.** Choose a bot and 1, 3 or 5 hands. When you finish, share the link. Whoever opens it plays the exact same deck against the same bot, and the standings show who did better.
 - **Replays.** Watch any finished hand move by move, including your rival's hands on a challenge once you've played it yourself.
 - **Coach.** Ask for a hint in custom games (H) and the hard bot's logic suggests a move. Hints are counted and shown in the results.
-- **Profile.** Results against each bot, streaks, achievements, game history, and settings for sound and bot speed.
+- **Easy on the eyes.** Cards and buttons size themselves to laptop, tablet and phone screens (portrait or landscape). The Aa button in the header turns on larger text and cards. Prompts are plain English ("Knock now?"), the game tells you when you can knock or go gin, and a double tap never throws away a winning hand.
+- **Profile.** Results against each bot, streaks, achievements, game history, and settings for sound, bot speed and text size.
 - Keyboard: `S` draw from the stock, `D` take the discard, arrow keys plus Enter to pick a card, `K` knock, `H` hint, `N` next hand.
 
 ## Fair play

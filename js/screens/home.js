@@ -6,7 +6,7 @@ import { localGames, settings } from '../store.js';
 import { localDay, dailyLevel, DAILY_HANDS } from '../daily.js';
 import { PERSONAS, persona } from '../personas.js';
 import { listGames, newCustomGame } from '../games.js';
-import { esc, plural, signed, tone, avatarHtml, handChips, fmtDay, toast, $, $$ } from '../ui.js';
+import { esc, plural, signed, tone, avatarHtml, handChips, fmtDay, toast, shareOrCopy, $, $$ } from '../ui.js';
 
 export function gameTitle(g) {
   if (g.mode === 'daily') return `Daily deal · ${fmtDay(g.day)}`;
@@ -48,7 +48,10 @@ function dailyCard(info, day) {
           <div class="chips">${handChips(g.summary)}</div></div>
       </div>
       <div class="actions">
-        <a class="btn primary" href="#/board/${day}">Leaderboard</a>
+        ${session.user
+          ? '<button class="btn primary" id="dailyChallenge" type="button">Challenge a friend</button>'
+          : `<a class="btn primary" href="#/done/${g.id}">Challenge a friend</a>`}
+        ${session.online ? `<a class="btn" href="#/board/${day}">Leaderboard</a>` : ''}
         <a class="btn ghost" href="#/done/${g.id}">Your result</a>
       </div>
       <p class="fine">Next deal in <span id="countdown">${untilMidnight()}</span>.</p>`;
@@ -158,6 +161,14 @@ export async function render() {
   } catch { /* show what we have */ }
   if (stale(id)) return;
   $('#dailySlot').innerHTML = dailyCard(info, day);
+  $('#dailyChallenge')?.addEventListener('click', () => {
+    const g = info.game;
+    shareOrCopy({
+      title: 'Gin Duel daily challenge',
+      text: `I scored ${signed(g.total)} on the Gin Duel daily against ${persona(g.level).name}. Same cards for you. Can you beat me?`,
+      url: `${location.href.split('#')[0]}#/vs/${g.id}`,
+    }, 'Challenge link copied. Paste it in a text or email.');
+  });
 
   // Game lists
   try {

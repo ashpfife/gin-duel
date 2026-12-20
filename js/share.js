@@ -1,5 +1,5 @@
 // Challenge links. Everything lives in the URL hash, so no server is needed:
-//   #c=<base64url JSON {v, s: seed, n: hands, d: bot level, p: [[name, moveLog], ...]}>
+//   #c=<base64url JSON {v, s: seed, n: hands, d: bot level, p: [[name, moveLog], ...], t?: daily day}>
 // v1 links (before bot levels) are played against the original 'classic' bot.
 // Scores are never trusted from the link: each player's move log is re-played
 // against the same deck to recompute their score.
@@ -19,9 +19,9 @@ function fromB64Url(s) {
   return new TextDecoder().decode(Uint8Array.from(bin, ch => ch.charCodeAt(0)));
 }
 
-export function encodeChallenge({ seed, numHands, level = 'medium', players }) {
+export function encodeChallenge({ seed, numHands, level = 'medium', players, day = null }) {
   return toB64Url(JSON.stringify({
-    v: 2, s: seed, n: numHands, d: level, p: players.map(p => [p.name, p.moves]),
+    v: 2, s: seed, n: numHands, d: level, p: players.map(p => [p.name, p.moves]), ...(day ? { t: day } : {}),
   }));
 }
 
@@ -34,7 +34,8 @@ export function decodeChallenge(code) {
   const players = (Array.isArray(d.p) ? d.p : [])
     .filter(x => Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'string')
     .map(([name, moves]) => ({ name: name.slice(0, 24), moves }));
-  return { seed: d.s.slice(0, 64), numHands: d.n, level, players };
+  const day = typeof d.t === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.t) ? d.t : null;
+  return { seed: d.s.slice(0, 64), numHands: d.n, level, players, ...(day ? { day } : {}) };
 }
 
 // Re-play every player's moves; attaches verified results (or marks invalid).

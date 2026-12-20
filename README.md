@@ -14,7 +14,7 @@ Mirror: https://ashpfife.github.io/gin-duel/ (has no server, so it runs in guest
 - **Custom duels and challenge links.** Choose a bot and 1, 3 or 5 hands. When you finish, share the link. Whoever opens it plays the exact same deck against the same bot, and the standings show who did better.
 - **Replays.** Watch any finished hand move by move, including your rival's hands on a challenge once you've played it yourself.
 - **Coach.** Ask for a hint in custom games (H) and the hard bot's logic suggests a move. Hints are counted and shown in the results.
-- **Easy on the eyes.** Cards and buttons size themselves to laptop, tablet and phone screens (portrait or landscape). The Aa button in the header turns on larger text and cards. Prompts are plain English ("Knock now?"), the game tells you when you can knock or go gin, and a double tap never throws away a winning hand.
+- **Easy on the eyes.** Cards and buttons size themselves to laptop, tablet and phone screens (portrait or landscape). On a phone the whole game fits on one screen: the table, your hand and the buttons, with no scrolling; the cards shrink a step when a hand needs an extra row. It can be added to an iPhone home screen as an app, with its own icon. The Aa button in the header turns on larger text and cards. Prompts are plain English ("Knock now?"), the game tells you when you can knock or go gin, and a double tap never throws away a winning hand.
 - **Profile.** Results against each bot, streaks, achievements, game history, and settings for sound, bot speed and text size.
 - Keyboard: `S` draw from the stock, `D` take the discard, arrow keys plus Enter to pick a card, `K` knock, `H` hint, `N` next hand.
 

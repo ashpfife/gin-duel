@@ -384,7 +384,58 @@ function draw(fx = {}) {
   $('#knockBtn', view)?.addEventListener('click', () => doDiscard(true));
   $('#nextBtn')?.addEventListener('click', nextHand);
   $('#nextBtn')?.focus({ preventScroll: true });
+  fitTable();
 }
+
+// Phones held upright: fit the table, the hand and the buttons on one screen. The hand sits at
+// the bottom, near your thumb, and shrinks a step at a time if it needs an extra row.
+// Measured rather than done in CSS so it also works with larger text (which zooms the page).
+const phoneUpright = matchMedia('(max-width: 620px) and (orientation: portrait)');
+const phoneSideways = matchMedia('(orientation: landscape) and (max-height: 540px)');
+function fitTable() {
+  const game = document.querySelector('.game');
+  const hand = game?.querySelector('.hand.mine');
+  const seat = game?.querySelector('.you-seat');
+  if (!hand || !seat) return;
+  game.style.minHeight = '';
+  game.style.removeProperty('--pile');
+  hand.style.removeProperty('--fit');
+  hand.style.removeProperty('--overlap');
+  game.classList.remove('tight');
+  const upright = phoneUpright.matches;
+  if (!upright && !phoneSideways.matches) return;
+  const bottom = () => upright ? seat.getBoundingClientRect().bottom + window.scrollY : document.documentElement.scrollHeight;
+  const groups = [...hand.querySelectorAll('.group')];
+  const narrow = () => { const w = hand.getBoundingClientRect().width; return groups.every(g => g.getBoundingClientRect().width <= w + 1); };
+  const fits = () => bottom() <= window.innerHeight + 1 && narrow();
+  const scale = game.getBoundingClientRect().height / (game.offsetHeight || 1) || 1;
+  // A long run of loose cards wider than the phone: overlap them more before shrinking anything.
+  for (const overlap of [-0.5, -0.56, -0.62]) {
+    if (narrow()) break;
+    hand.style.setProperty('--overlap', overlap);
+  }
+  const shrink = () => {
+    for (const fit of [0.93, 0.86, 0.8, 0.74, 0.68]) {
+      if (fits()) break;
+      hand.style.setProperty('--fit', fit);
+    }
+  };
+  shrink();
+  if (!upright) return;
+  if (!fits()) { hand.style.removeProperty('--fit'); game.classList.add('tight'); shrink(); }
+  // Room to spare? Bigger deck and discard pile, as big as still fits.
+  if (fits()) {
+    for (const pile of [76, 68, 60]) {
+      game.style.setProperty('--pile', `${pile}px`);
+      if (fits()) break;
+      game.style.removeProperty('--pile');
+    }
+  }
+  const gap = window.innerHeight - bottom();
+  if (gap > 0) game.style.minHeight = `${game.offsetHeight + gap / scale}px`;
+}
+let fitQueued = 0;
+window.addEventListener('resize', () => { cancelAnimationFrame(fitQueued); fitQueued = requestAnimationFrame(fitTable); });
 
 function stampHtml(r) {
   if (r.type === 'dead') return '';
@@ -420,6 +471,6 @@ function handOverHtml(h) {
     ${r.type === 'knock' || r.type === 'undercut' ? `<p class="math">${knockerIsYou ? 'Your' : `${esc(p.name)}’s`} deadwood ${r[r.knocker].deadwood} vs ${knockerIsYou ? `${esc(p.name)}’s` : 'your'} ${r[defender].deadwood} after lay-offs${r.type === 'undercut' ? ': undercut bonus 25' : ''}.${r[defender].laid.length ? ' <span class="laid-key">Outlined</span> cards were laid off.' : ''}</p>` : ''}
     ${r.type === 'gin' ? '<p class="math">Gin bonus 25 + the other side’s deadwood.</p>' : ''}
     <p class="running">Running total <b class="${tone(runningAfter)}">${signed(runningAfter)}</b></p>
-    <button type="button" class="btn primary big" id="nextBtn" ${S.finishing ? 'disabled' : ''}>${S.finishing ? 'Checking the score…' : last ? 'See the final score' : 'Deal the next hand'}</button>
+    <div class="modal-foot"><button type="button" class="btn primary big" id="nextBtn" ${S.finishing ? 'disabled' : ''}>${S.finishing ? 'Checking the score…' : last ? 'See the final score' : 'Deal the next hand'}</button></div>
   </div></div>`;
 }

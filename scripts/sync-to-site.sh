@@ -11,7 +11,7 @@ SITE=$(cd "${1:-$HERE/../asherpfeifer}" && pwd)
 DEST="$SITE/public/gin-duel"
 rm -rf "$DEST"
 mkdir -p "$DEST/js/screens"
-cp "$HERE/index.html" "$HERE/style.css" "$HERE/icon.svg" "$HERE/manifest.webmanifest" "$DEST/"
+cp "$HERE/index.html" "$HERE/style.css" "$HERE/icon.svg" "$HERE/apple-touch-icon.png" "$HERE/manifest.webmanifest" "$DEST/"
 cp "$HERE"/js/*.js "$DEST/js/"
 cp "$HERE"/js/screens/*.js "$DEST/js/screens/"
 

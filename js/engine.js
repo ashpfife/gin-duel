@@ -13,9 +13,15 @@ export const KNOCK_LIMIT = 10;
 const other = who => (who === 'player' ? 'bot' : 'player');
 
 export class Hand {
-  constructor(seed, index) {
+  constructor(seed, index, level = 'medium') {
     this.seed = seed;
     this.index = index;
+    this.level = bot.normalizeLevel(level);
+    // Only the easy bot uses randomness; it is seeded so replays match.
+    this.rng = {
+      bot: rngFromSeed(`${seed}|hand${index}|bot|${this.level}`),
+      player: rngFromSeed(`${seed}|hand${index}|player`),
+    };
     const deck = shuffle(newDeck(), rngFromSeed(`${seed}|hand${index}`));
     this.starter = index % 2 === 0 ? 'player' : 'bot';
     this.hands = { player: [], bot: [] };
@@ -32,22 +38,31 @@ export class Hand {
     this.moves = '';
     this.events = [];
     this.result = null;
-    this.playerPicked = [];
-    this.playerDiscarded = [];
+    this.picked = { player: [], bot: [] };
+    this.discarded = { player: [], bot: [] };
+    this.turns = 0;
   }
+
+  get playerPicked() { return this.picked.player; }
+  get playerDiscarded() { return this.discarded.player; }
 
   get discardTop() {
     return this.discardPile[this.discardPile.length - 1];
   }
 
-  botContext() {
+  // What `who` can see about the game (used by bots and by hints).
+  contextFor(who) {
+    const opp = other(who);
     return {
       discardPile: this.discardPile.slice(),
-      playerPicked: this.playerPicked.filter(c => this.hands.player.includes(c)),
-      playerDiscarded: this.playerDiscarded.slice(),
+      oppPicked: this.picked[opp].filter(c => this.hands[opp].includes(c)),
+      oppDiscarded: this.discarded[opp].slice(),
       stockLeft: this.stock.length,
+      turns: this.turns,
     };
   }
+
+  botContext() { return this.contextFor('bot'); }
 
   draw(source) {
     if (this.phase !== 'draw') throw new Error('Not time to draw');
@@ -57,7 +72,7 @@ export class Hand {
       if (!this.discardPile.length) throw new Error('Discard pile is empty');
       card = this.discardPile.pop();
       this.takenFromDiscard = card;
-      if (who === 'player') this.playerPicked.push(card);
+      this.picked[who].push(card);
     } else if (source === 'stock') {
       card = this.stock.pop();
       this.takenFromDiscard = null;
@@ -92,10 +107,9 @@ export class Hand {
     if (knock && !this.canKnockWith(card, who)) throw new Error('Deadwood too high to knock');
     this.hands[who] = this.hands[who].filter(c => c !== card);
     this.discardPile.push(card);
-    if (who === 'player') {
-      this.moves += cardToChar(card) + (knock ? '!' : '');
-      this.playerDiscarded.push(card);
-    }
+    this.discarded[who].push(card);
+    if (who === 'player') this.moves += cardToChar(card) + (knock ? '!' : '');
+    this.turns++;
     this.events.push({ who, type: 'discard', card, knock });
     this.takenFromDiscard = null;
     this.lastDrawn = null;
@@ -108,12 +122,12 @@ export class Hand {
 
   botDraw() {
     if (this.turn !== 'bot' || this.phase !== 'draw') throw new Error('Not the bot’s draw');
-    return this.draw(bot.chooseDraw(this.hands.bot, this.botContext()));
+    return this.draw(bot.chooseDraw(this.hands.bot, this.contextFor('bot'), this.level, this.rng.bot));
   }
 
   botDiscard() {
     if (this.turn !== 'bot' || this.phase !== 'discard') throw new Error('Not the bot’s discard');
-    const { card, knock } = bot.chooseDiscard(this.hands.bot, this.takenFromDiscard, this.botContext());
+    const { card, knock } = bot.chooseDiscard(this.hands.bot, this.takenFromDiscard, this.contextFor('bot'), this.level, this.rng.bot);
     this.discard(card, knock);
     return { card, knock };
   }
@@ -121,6 +135,24 @@ export class Hand {
   botTurn() {
     this.botDraw();
     this.botDiscard();
+  }
+
+  // Play a seat with a bot strategy (used for simulations and tests).
+  autoTurn(who, level) {
+    if (this.turn !== who) throw new Error('Not that seat\'s turn');
+    const rng = this.rng[who];
+    if (this.phase === 'draw') this.draw(bot.chooseDraw(this.hands[who], this.contextFor(who), level, rng));
+    const { card, knock } = bot.chooseDiscard(this.hands[who], this.takenFromDiscard, this.contextFor(who), level, rng);
+    this.discard(card, knock);
+  }
+
+  // The hard bot's advice for the player (never consumes randomness).
+  hint() {
+    if (this.turn !== 'player' || this.phase === 'over') return null;
+    const ctx = this.contextFor('player');
+    if (this.phase === 'draw') return { type: 'draw', source: bot.chooseDraw(this.hands.player, ctx, 'hard') };
+    const { card, knock } = bot.chooseDiscard(this.hands.player, this.takenFromDiscard, ctx, 'hard');
+    return { type: 'discard', card, knock };
   }
 
   finishDead() {
@@ -159,12 +191,13 @@ export class Hand {
 }
 
 export class Match {
-  constructor(seed, numHands) {
+  constructor(seed, numHands, level = 'medium') {
     this.seed = seed;
     this.numHands = numHands;
+    this.level = bot.normalizeLevel(level);
     this.results = [];
     this.handMoves = [];
-    this.hand = new Hand(seed, 0);
+    this.hand = new Hand(seed, 0, this.level);
   }
   get handIndex() { return this.results.length; }
   get total() { return this.results.reduce((a, r) => a + r.playerScore, 0); }
@@ -174,7 +207,7 @@ export class Match {
   recordHand() {
     this.results.push(this.hand.result);
     this.handMoves.push(this.hand.moves);
-    if (!this.over) this.hand = new Hand(this.seed, this.results.length);
+    if (!this.over) this.hand = new Hand(this.seed, this.results.length, this.level);
   }
   get moveLog() { return this.handMoves.join('_'); }
   // Includes the hand in progress (or finished but not yet recorded).
@@ -208,21 +241,24 @@ function applyHandMoves(h, m, partial) {
 }
 
 // Re-play a full match from its move log. Throws if the log is invalid.
-export function replay(seed, numHands, moveLog) {
+export function replay(seed, numHands, moveLog, level = 'medium', { keepHands = false } = {}) {
+  if (typeof moveLog !== 'string' || moveLog.length > 2000) throw new Error('Bad move log');
   const parts = moveLog.split('_');
   if (parts.length !== numHands) throw new Error('Move log has the wrong number of hands');
   const results = [];
+  const hands = [];
   for (let i = 0; i < numHands; i++) {
-    const h = new Hand(seed, i);
+    const h = new Hand(seed, i, level);
     applyHandMoves(h, parts[i], false);
     results.push(h.result);
+    if (keepHands) hands.push(h);
   }
-  return { results, total: results.reduce((a, r) => a + r.playerScore, 0) };
+  return { results, hands, total: results.reduce((a, r) => a + r.playerScore, 0) };
 }
 
 // Rebuild an in-progress match from a (possibly partial) move log.
-export function restoreMatch(seed, numHands, moveLog) {
-  const m = new Match(seed, numHands);
+export function restoreMatch(seed, numHands, moveLog, level = 'medium') {
+  const m = new Match(seed, numHands, level);
   const parts = moveLog ? moveLog.split('_') : [''];
   parts.forEach((part, i) => {
     const last = i === parts.length - 1;

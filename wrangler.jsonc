@@ -1,0 +1,16 @@
+{
+  // Local development / stand-alone deploy of Gin Duel. The live copy runs
+  // inside the asherpfeifer.com Worker (see scripts/sync-to-site.sh).
+  "name": "gin-duel",
+  "main": "server/dev-worker.js",
+  "compatibility_date": "2026-09-29",
+  "assets": {
+    "directory": ".",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "GIN", "class_name": "GinDuelStore" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GinDuelStore"] }]
+}

@@ -1,8 +1,10 @@
 // Challenge links. Everything lives in the URL hash, so no server is needed:
-//   #c=<base64url JSON {v, s: seed, n: hands, p: [[name, moveLog], ...]}>
+//   #c=<base64url JSON {v, s: seed, n: hands, d: bot level, p: [[name, moveLog], ...]}>
+// v1 links (before bot levels) are played against the original 'classic' bot.
 // Scores are never trusted from the link: each player's move log is re-played
 // against the same deck to recompute their score.
 import { replay } from './engine.js';
+import { normalizeLevel } from './bot.js';
 
 function toB64Url(str) {
   const bytes = new TextEncoder().encode(str);
@@ -17,28 +19,29 @@ function fromB64Url(s) {
   return new TextDecoder().decode(Uint8Array.from(bin, ch => ch.charCodeAt(0)));
 }
 
-export function encodeChallenge({ seed, numHands, players }) {
+export function encodeChallenge({ seed, numHands, level = 'medium', players }) {
   return toB64Url(JSON.stringify({
-    v: 1, s: seed, n: numHands, p: players.map(p => [p.name, p.moves]),
+    v: 2, s: seed, n: numHands, d: level, p: players.map(p => [p.name, p.moves]),
   }));
 }
 
 export function decodeChallenge(code) {
   const d = JSON.parse(fromB64Url(code));
-  if (d.v !== 1 || typeof d.s !== 'string' || !Number.isInteger(d.n) || d.n < 1 || d.n > 9) {
+  if ((d.v !== 1 && d.v !== 2) || typeof d.s !== 'string' || !Number.isInteger(d.n) || d.n < 1 || d.n > 9) {
     throw new Error('Unrecognised challenge link');
   }
+  const level = d.v === 1 ? 'classic' : normalizeLevel(d.d);
   const players = (Array.isArray(d.p) ? d.p : [])
     .filter(x => Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'string')
     .map(([name, moves]) => ({ name: name.slice(0, 24), moves }));
-  return { seed: d.s, numHands: d.n, players };
+  return { seed: d.s.slice(0, 64), numHands: d.n, level, players };
 }
 
 // Re-play every player's moves; attaches verified results (or marks invalid).
-export function verifyPlayers(seed, numHands, players) {
+export function verifyPlayers(seed, numHands, players, level = 'medium') {
   return players.map(p => {
     try {
-      const r = replay(seed, numHands, p.moves);
+      const r = replay(seed, numHands, p.moves, level);
       return { ...p, valid: true, results: r.results, total: r.total };
     } catch {
       return { ...p, valid: false, results: [], total: -Infinity };

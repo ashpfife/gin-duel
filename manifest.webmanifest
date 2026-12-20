@@ -1,0 +1,11 @@
+{
+  "name": "Gin Duel",
+  "short_name": "Gin Duel",
+  "description": "Gin rummy against a bot. Same deck for everyone, so better play wins.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#0b1020",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

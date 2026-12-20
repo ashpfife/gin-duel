@@ -105,6 +105,6 @@ test('tampered move logs are rejected', () => {
 });
 
 test('challenge codes round-trip', () => {
-  const data = { seed: 'k3j', numHands: 3, players: [{ name: 'Ash ♥', moves: '0A_1B!_0C' }] };
+  const data = { seed: 'k3j', numHands: 3, level: 'hard', players: [{ name: 'Ash ♥', moves: '0A_1B!_0C' }] };
   assert.deepEqual(decodeChallenge(encodeChallenge(data)), data);
 });

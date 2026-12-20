@@ -1,12 +1,18 @@
 {
   "name": "gin-duel",
   "version": "1.0.0",
-  "description": "Gin rummy against a bot, then challenge a friend to play the exact same deck.",
+  "description": "Gin rummy against easy, medium or hard bots, with accounts, a daily leaderboard and same-deck challenge links.",
   "type": "module",
   "private": true,
   "scripts": {
-    "start": "npx --yes serve -l 5173 .",
-    "test": "node --test"
+    "dev": "wrangler dev",
+    "test": "node --test",
+    "smoke": "node scripts/api-smoke.mjs",
+    "sync": "sh scripts/sync-to-site.sh",
+    "start:static": "npx --yes serve -l 5173 ."
   },
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "wrangler": "^4.176.0"
+  }
 }

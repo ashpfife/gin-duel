@@ -3,7 +3,7 @@ import { mount, go, replace, navId, stale, loading } from '../shell.js';
 import { session } from '../session.js';
 import { api } from '../api.js';
 import { settings, store } from '../store.js';
-import { label } from '../cards.js';
+import { label, isRed } from '../cards.js';
 import { analyze } from '../melds.js';
 import { restoreMatch, KNOCK_LIMIT } from '../engine.js';
 import { verifyPlayers } from '../share.js';
@@ -17,8 +17,10 @@ import {
 } from '../ui.js';
 
 const SPEED = { relaxed: 1.5, normal: 1, fast: 0.45 };
-const BOT_DRAW_DELAY = 650;
-const BOT_DISCARD_DELAY = 800;
+// The bot's turn, slow enough to follow: think, draw (the card flies over), look, discard (it flies to the pile).
+const BOT_DRAW_DELAY = 900;
+const BOT_DISCARD_DELAY = 1500;
+const BOT_KNOCK_HOLD = 1500; // when the bot knocks, let you see it before the score comes up
 
 let S = null; // the game on the table
 let timers = [];
@@ -55,7 +57,7 @@ export async function render(id) {
 
   const onKey = e => keys(e);
   document.addEventListener('keydown', onKey);
-  return () => { clearTimers(); document.removeEventListener('keydown', onKey); S = null; };
+  return () => { clearTimers(); dropFlyers(); document.removeEventListener('keydown', onKey); S = null; };
 }
 
 // The score to beat, shown in the top bar.
@@ -86,7 +88,7 @@ function openingMessage() {
   if (h.phase === 'over') return 'Hand over.';
   if (last) {
     return last.who === 'bot' && last.type === 'discard'
-      ? `${S.p.name} discarded the ${label(last.card)}. Your turn: draw a card.`
+      ? `${S.p.name} threw away the ${label(last.card)}. Your turn.`
       : h.phase === 'discard' ? 'Choose a card to discard.' : 'Your turn: draw a card.';
   }
   return h.starter === 'player'
@@ -108,30 +110,107 @@ function scheduleBot() {
   const h = S.match.hand;
   S.botBusy = true;
   S.suggestion = null;
+  S.message = `${S.p.name} is thinking…`;
   draw();
   later(() => {
     if (!S) return;
+    const from = { stock: rectOf('#stock .stack-depth'), discard: rectOf('#discardTop') };
     const card = h.botDraw();
     const fromPile = h.events.at(-1).source === 'discard';
-    S.message = fromPile ? `${S.p.name} took the ${label(card)}.` : `${S.p.name} drew from the stock.`;
+    S.message = fromPile ? `${S.p.name} picked up the ${label(card)}.` : `${S.p.name} drew from the deck.`;
     sfx('draw');
     draw({ botDrew: fromPile ? 'pile' : 'stock' });
+    const src = fromPile ? from.discard : from.stock;
+    fly(fromPile ? cardHtml(card, { tag: 'span' }) : backHtml(), src, botSpot(), src?.width, 1, 0.42, 600);
     later(() => {
       if (!S) return;
+      const start = botSpot();
       const { card: out, knock } = h.botDiscard();
       S.botBusy = false;
-      if (h.phase === 'over') {
-        S.message = knock ? `${S.p.name} knocks, discarding the ${label(out)}.` : 'The stock ran out.';
+      const over = h.phase === 'over';
+      if (over) {
+        S.message = knock ? `${S.p.name} knocks with the ${label(out)}!` : 'The stock ran out.';
         sfx(knock ? 'knock' : 'discard');
+        S.holdModal = true;
       } else {
-        S.message = `${S.p.name} discarded the ${label(out)}. Your turn: draw a card.`;
+        S.message = `${S.p.name} threw away the ${label(out)}. Your turn.`;
         sfx('discard');
       }
       persist();
-      draw({ landed: true });
-      if (h.phase === 'over') handEndSound();
+      draw();
+      const top = document.getElementById('discardTop');
+      const to = rectOf(top) || rectOf('.pile.discard .card');
+      if (over && knock) {
+        // A knock card is laid down, not discarded: it lands on the pile and stays in view until the score comes up.
+        fly(cardHtml(out, { tag: 'span' }), start, to, to?.width, 0.42, 1, 650, true);
+      } else if (top) {
+        top.style.visibility = 'hidden';
+        fly(cardHtml(out, { tag: 'span' }), start, to, to?.width, 0.42, 1, 650).then(() => { top.style.visibility = ''; });
+      }
+      if (over) {
+        later(() => {
+          if (!S) return;
+          dropFlyers();
+          S.holdModal = false;
+          draw();
+          handEndSound();
+        }, BOT_KNOCK_HOLD);
+      }
     }, BOT_DISCARD_DELAY);
   }, BOT_DRAW_DELAY);
+}
+
+// What the bot did on its last turn in this hand, from the hand's own record (so it survives a reload).
+function botMoves(h) {
+  let drew = -1, threw = -1;
+  h.events.forEach((e, i) => { if (e.who === 'bot') { if (e.type === 'draw') drew = i; else if (e.type === 'discard') threw = i; } });
+  if (drew < 0) return null;
+  const d = h.events[drew], t = threw > drew ? h.events[threw] : null;
+  return { took: d.source === 'discard' ? d.card : null, threw: t ? t.card : null, knock: !!t?.knock };
+}
+
+const chipCard = c => `<span class="chipcard ${isRed(c) ? 'red' : ''}">${label(c)}</span>`;
+const DOTS = '<span class="thinking" aria-hidden="true"><i></i><i></i><i></i></span>';
+
+function botMoveHtml(h, busy) {
+  const mv = botMoves(h);
+  if (busy && (!mv || mv.threw != null)) return `<div class="bot-move"><span class="mv">Thinking ${DOTS}</span></div>`;
+  if (!mv) return '';
+  return `<div class="bot-move" aria-label="${esc(S.p.name)}’s last move">
+    <span class="mv">${mv.took != null ? `Picked up ${chipCard(mv.took)}` : 'Drew from the deck'}</span>
+    <span class="mv">${mv.threw != null ? `${mv.knock ? 'Knocked with' : 'Threw away'} ${chipCard(mv.threw)}` : DOTS}</span>
+  </div>`;
+}
+
+// A card gliding across the table, so you can see where the bot's cards come from and go.
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+function rectOf(target) {
+  const el = typeof target === 'string' ? document.querySelector(target) : target;
+  const r = el?.getBoundingClientRect();
+  return r && r.width ? r : null;
+}
+const botSpot = () => rectOf('.bot-seat .fan') || rectOf('.bot-seat .medallion');
+const dropFlyers = () => document.querySelectorAll('.flyer').forEach(el => el.remove());
+function fly(html, from, to, width, s0, s1, ms, keep = false) {
+  if (!from || !to || !width) return Promise.resolve();
+  if (reduceMotion.matches && !keep) return Promise.resolve();
+  if (reduceMotion.matches) ms = 1;
+  const el = document.createElement('div');
+  el.className = 'flyer';
+  el.innerHTML = html;
+  el.firstElementChild.style.setProperty('--w', `${width}px`);
+  const fx = from.left + from.width / 2, fy = from.top + from.height / 2;
+  const tx = to.left + to.width / 2, ty = to.top + to.height / 2;
+  el.style.left = `${fx - width / 2}px`;
+  el.style.top = `${fy - width * 0.71}px`;
+  document.body.appendChild(el);
+  const dx = tx - fx, dy = ty - fy;
+  const anim = el.animate([
+    { transform: `translate(0, 0) rotate(0deg) scale(${s0})` },
+    { transform: `translate(${dx * 0.5}px, ${dy * 0.5 - 28}px) rotate(-7deg) scale(${(s0 + s1) / 2 + 0.08})`, offset: 0.5 },
+    { transform: `translate(${dx}px, ${dy}px) rotate(${keep ? 8 : 0}deg) scale(${s1})` },
+  ], { duration: ms * (SPEED[settings.get('speed')] || 1), easing: 'cubic-bezier(.35, .7, .25, 1)', fill: 'forwards' });
+  return anim.finished.catch(() => {}).then(() => { if (!keep) el.remove(); });
 }
 
 function handEndSound() {
@@ -298,6 +377,8 @@ function draw(fx = {}) {
   const running = match.total;
   const pile = h.discardPile;
   const sugDraw = suggestion && suggestion.type === 'draw' ? suggestion.source : null;
+  const lastBot = botMoves(h);
+  const botThrewTop = pile.length && lastBot?.threw === pile.at(-1) && h.turn === 'player' && h.phase === 'draw';
   const hintsAllowed = game.mode !== 'daily';
   // Can any discard end the hand? Then say so in plain words.
   let knockable = null;
@@ -321,7 +402,7 @@ function draw(fx = {}) {
     <div class="seat bot-seat">
       ${avatarHtml(game.level, 'md')}
       <div class="seat-info"><b>${esc(p.name)}</b><small>${esc(p.difficulty)} · ${plural(h.hands.bot.length, 'card')}</small></div>
-      ${botBusy ? '<span class="thinking" aria-label="Thinking"><i></i><i></i><i></i></span>' : ''}
+      ${botMoveHtml(h, botBusy)}
       <div class="fan ${fx.botDrew ? 'took' : ''}" style="--n:${h.hands.bot.length}">${h.hands.bot.map(() => backHtml('mini')).join('')}</div>
     </div>
 
@@ -334,9 +415,9 @@ function draw(fx = {}) {
       <div class="pile discard ${canDraw && pile.length ? 'live' : ''} ${sugDraw === 'discard' ? 'suggest' : ''}">
         <span class="under">${pile.slice(-3, -1).map((c, i) => cardHtml(c, { cls: `old o${i}`, tag: 'span', attrs: 'aria-hidden="true"' })).join('')}</span>
         ${pile.length
-          ? cardHtml(pile.at(-1), { cls: `top ${fx.landed ? 'landed' : ''}`, attrs: `id="discardTop" ${canDraw ? '' : 'disabled'} aria-label="Take the ${label(pile.at(-1))} from the discard pile"` })
+          ? cardHtml(pile.at(-1), { cls: `top ${fx.landed ? 'landed' : ''} ${botThrewTop ? 'from-bot' : ''}`, attrs: `id="discardTop" ${canDraw ? '' : 'disabled'} aria-label="Take the ${label(pile.at(-1))} from the discard pile"` })
           : '<div class="card empty"></div>'}
-        <span class="pile-label">Discard · ${pile.length}</span>
+        <span class="pile-label ${botThrewTop ? 'from-bot' : ''}">${botThrewTop ? `<span class="long">${esc(p.name)} threw</span><span class="short">Just thrown</span>` : `Discard · ${pile.length}`}</span>
       </div>
     </div>
 
@@ -365,11 +446,12 @@ function draw(fx = {}) {
           ${canKnock ? `<button type="button" class="btn primary glow knock" id="knockBtn">${after === 0 ? 'Go gin!' : 'Knock now?'}<small>${after === 0 ? 'no deadwood: 25-point bonus' : `you’d have ${after} deadwood`}</small></button>` : ''}`
           : canPick && knockable ? `<span class="nudge">${knockable === 'gin' ? 'You can go gin! Tap the card to throw away.' : 'You can knock! Tap the card to throw away.'}</span>`
           : canPick ? '<span class="hint">Tap the card you want to throw away.</span>'
-          : canDraw ? `<span class="hint">Tap the deck or the face-up card.${coarse ? '' : ' <kbd>S</kbd> / <kbd>D</kbd>'}</span>` : ''}
+          : canDraw ? `<span class="hint">Tap the deck or the face-up card.${coarse ? '' : ' <kbd>S</kbd> / <kbd>D</kbd>'}</span>`
+          : h.phase !== 'over' && (botBusy || h.turn === 'bot') ? `<span class="hint waiting">Waiting for ${esc(p.name)}…</span>` : ''}
       </div>
     </div>
   </section>
-  ${h.phase === 'over' ? handOverHtml(h) : ''}`, { bare: true, keepScroll: !fx.first });
+  ${h.phase === 'over' && !S.holdModal ? handOverHtml(h) : ''}`, { bare: true, keepScroll: !fx.first });
 
   $('#stock', view)?.addEventListener('click', () => onDraw('stock'));
   $('#discardTop', view)?.addEventListener('click', () => onDraw('discard'));

@@ -1,17 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Hand, Match, replay, restoreMatch, RULES, LATEST_RULES } from '../js/engine.js';
+import { Hand, Match, replay, restoreMatch, RULES, LATEST_RULES, LEVELS } from '../js/engine.js';
 import { analyze, bestDefense, deadwoodOf } from '../js/melds.js';
 import { greedyDefense } from '../js/legacy.js';
 import { rngFromSeed, shuffle } from '../js/rng.js';
-import { newDeck, rank, sumValues } from '../js/cards.js';
+import { newDeck, rank, sumValues, value } from '../js/cards.js';
 import { encodeChallenge, decodeChallenge, mergePlayers, verifyPlayers, NewerLinkError } from '../js/share.js';
 import { solveHand } from '../js/solver.js';
 import { reviewHand, firstSplit } from '../js/review.js';
 import { matchLuck } from '../js/luck.js';
-import { dailySeed, dailyDay } from '../js/daily.js';
-import { greedy, playMatch, steady } from '../tools/players.js';
+import { dailySeed, dailyDay, dailyRules } from '../js/daily.js';
+import { greedy, playAs, playMatch, steady } from '../tools/players.js';
 import { slowAnalyze, slowDefense } from './reference.js';
 
 // Card helper: c('7h') -> int
@@ -136,6 +136,56 @@ test('links keep the rules they were made with', () => {
   const code = v => Buffer.from(JSON.stringify({ v, s: 'abc', n: 1, p: [] })).toString('base64url');
   assert.throws(() => decodeChallenge(code(LATEST_RULES + 1)), NewerLinkError);
   for (const bad of [0, '1', null, 'constructor']) assert.throws(() => decodeChallenge(code(bad)), /Unrecognised/);
+});
+
+// ---------- skill levels ----------
+
+for (const [level, rules] of Object.entries(LEVELS)) {
+  test(`${level} bot: throws its highest loose card, or knocks, when it has no draws left`, () => {
+    const { bot } = RULES[rules];
+    let turns = 0, knocks = 0;
+    for (const cards of randomHands(3000, 25, `late${level}`)) {
+      const hand = cards.slice(0, 11), stockLeft = 2 + turns % 2;
+      const seen = { discardPile: cards.slice(11, 23), playerPicked: cards.slice(23), playerDiscarded: [], stockLeft };
+      const { card, knock } = bot.chooseDiscard(hand, hand[10], seen);
+      const after = c => deadwoodOf(hand.filter(x => x !== c));
+      const options = hand.slice(0, 10);
+      const least = Math.min(...options.map(after));
+      assert.equal(after(card), least);
+      assert.equal(value(card), Math.max(...options.filter(c => after(c) === least).map(value)));
+      if (stockLeft === 2) assert.equal(knock, least <= 10); // its last chance to score
+      turns++;
+      knocks += knock;
+    }
+    assert.ok(knocks > 100 && knocks < turns);
+  });
+
+  test(`${level} bot: always makes the same choice in the same position`, () => {
+    const { bot } = RULES[rules];
+    for (const cards of randomHands(500, 25, `same${level}`)) {
+      const seen = { discardPile: cards.slice(11, 20), playerPicked: cards.slice(20, 22), playerDiscarded: [], stockLeft: 16 };
+      const hand = cards.slice(0, 11);
+      const choice = bot.chooseDiscard(hand, null, seen);
+      assert.deepEqual(bot.chooseDiscard(hand.slice(), null, seen), choice);
+      assert.ok(hand.includes(choice.card));
+    }
+  });
+}
+
+test('stronger levels win more points', () => {
+  const wins = rules => {
+    let points = 0;
+    for (let g = 0; g < 300; g++) points -= playMatch(`level${g}`, 2, playAs(RULES[LEVELS.regular].bot), '', rules).total;
+    return points / 600;
+  };
+  const [beginner, regular, expert] = Object.values(LEVELS).map(wins);
+  assert.ok(beginner < regular - 3 && regular < expert - 1, `${beginner} ${regular} ${expert}`);
+});
+
+test('bots avoid maths that differs between browsers', () => {
+  const source = readFileSync(new URL('../js/bots.js', import.meta.url), 'utf8').replace(/\/\/.*/g, '');
+  const used = new Set(source.match(/Math\.\w+|\*\*/g));
+  for (const f of used) assert.ok(['Math.max', 'Math.min', 'Math.floor', 'Math.abs', 'Math.imul'].includes(f), f);
 });
 
 // ---------- meld maths ----------
@@ -268,6 +318,8 @@ test('daily decks: one per day, and the day can be read back', () => {
     assert.equal(dailySeed(day), dailySeed(day));
     assert.equal(dailyDay(dailySeed(day)), day);
   }
+  assert.equal(dailyRules('2026-12-25'), 2); // links to published days keep their bot
+  assert.equal(dailyRules('2026-12-26'), LEVELS.regular);
   assert.equal(dailyDay('daily-2026-12-20'), '2026-12-20'); // links from before decks were picked
   assert.equal(dailyDay('k3jx92ab'), null);
 });

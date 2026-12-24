@@ -10,6 +10,7 @@ You play a game against the bot, then send a link to someone else. They play the
 
 - **Seeded deck.** Every game has a seed. Each hand's deck is shuffled from `seed + hand number` with a deterministic PRNG, so everyone who plays that seed gets identical cards. You and the bot each draw from your own half of the stock, so your next stock card is the same whatever anyone did before it.
 - **Deterministic bot.** The bot uses no randomness and only sees what a human opponent would (its own hand, the discard pile, and which discards you picked up). Same deck plus same moves means the same game, so differences in score come from decisions.
+- **Skill levels.** New duels are against a Beginner, Regular or Expert bot, and everyone on the same link plays the same one. The daily deck uses the Regular bot from 2026-12-26.
 - **Score.** Points you win minus points the bot wins, summed over the hands (1, 3 or 5). Highest score on the deck wins the duel.
 - **No server.** The challenge link holds the seed and each player's move log in the URL hash (`#c=…`). When the page opens a link, it **re-plays every move log** against the deck to work out the scores, so a score can't be faked by editing the link. It can't tell who chose the moves, though: someone could play a deck twice, or use a solver.
 - **Pass it around.** Anyone who plays from a link gets added to the standings. Send the new link back and everyone sees the updated table.
@@ -50,18 +51,25 @@ Links replay move logs, so changing any of these would break links people have a
 
 1. Add a new version to `RULES` in `js/engine.js`, with its own copy of whatever changes, and raise `LATEST_RULES`.
 2. Run `node tools/record-golden.js` to record games for it in `test/golden`.
-3. Don't edit `js/bot.js`, `js/legacy.js` or existing recordings.
+3. Don't edit `js/bot.js`, `js/legacy.js`, released settings in `js/bots.js`, or existing recordings.
+4. In a bot, avoid `Math.pow`, `Math.exp` and similar: browsers can round them differently, and replays would disagree.
 
 | Rules | What's different |
 | --- | --- |
 | 1 | Both sides share one stock pile, and lay-offs are occasionally scored too high |
 | 2 | Separate stock piles, exact lay-offs |
+| 3 | Beginner bot: collects pairs, grabs hopeful discards, ignores what you take |
+| 4 | Regular bot: counts cards and watches what you take, but knocks as soon as it can |
+| 5 | Expert bot: plays the odds, guards its discards, and waits for gin when it's close |
+
+At every level, a bot with no draws left throws its highest loose card, and on its last turn it knocks if it can. The levels were set by simulation (`node tools/measure-bots.js`), not from records of real players.
 
 ## Tools
 
 | Command | What it does |
 | --- | --- |
 | `node tools/curate-daily.js 2028-01-01 30` | Picks daily decks; append the output to `SALTS` in `js/daily.js` |
+| `node tools/measure-bots.js` | Plays the bots against players like each other, to compare their strength |
 | `node tools/fit-luck.js` | Refits the luck estimate |
 | `node tools/measure-luck.js` | Checks whether the luck-free score favours the better player |
 
@@ -72,7 +80,8 @@ Links replay move logs, so changing any of these would break links people have a
 | `js/rng.js` | Seeded PRNG + shuffle |
 | `js/cards.js` | Card encoding, labels, move-log characters |
 | `js/melds.js` | Best-meld search, deadwood, lay-offs |
-| `js/bot.js` | The deterministic bot |
+| `js/bot.js` | The original bot (rules 1 and 2) |
+| `js/bots.js` | The Beginner, Regular and Expert bots |
 | `js/engine.js` | Hand/match rules, scoring, replay and resume |
 | `js/legacy.js` | Rules 1 lay-off scoring, for old links |
 | `js/share.js` | Challenge-link encoding and score verification |

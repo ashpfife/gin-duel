@@ -2,8 +2,12 @@
 // the same deck always produce the same game. It only uses information a
 // human opponent would have: its own hand, the discard pile, and which
 // discards the player picked up.
+//
+// FROZEN: challenge links replay against this bot, so any change to its
+// choices breaks links people have already sent. To improve it, copy this file
+// and add a new entry to RULES in engine.js.
 import { rank, suit, value } from './cards.js';
-import { analyze } from './melds.js';
+import { analyze, deadwoodOf } from './melds.js';
 
 // Cards the bot knows can't come to it: discard pile + cards the player took.
 function deadCards(ctx) {
@@ -59,18 +63,14 @@ export function knockThreshold(stockLeft) {
 export function chooseDraw(hand, ctx) {
   const top = ctx.discardPile[ctx.discardPile.length - 1];
   if (top === undefined) return 'stock';
-  const current = analyze(hand).deadwood;
-  const withTop = [...hand, top];
-  let bestDw = Infinity, topUsed = false;
+  let bestDw = deadwoodOf(hand), bestHand = null;
   for (const c of hand) {
-    const a = analyze(withTop.filter(x => x !== c));
-    if (a.deadwood < bestDw) {
-      bestDw = a.deadwood;
-      topUsed = !a.deadwoodCards.includes(top);
-    }
+    const swapped = [...hand.filter(x => x !== c), top];
+    const dw = deadwoodOf(swapped);
+    if (dw < bestDw) { bestDw = dw; bestHand = swapped; }
   }
-  if (bestDw >= current) return 'stock';
-  if (topUsed) return 'discard';                                       // completes a meld
+  if (!bestHand) return 'stock';
+  if (!analyze(bestHand).deadwoodCards.includes(top)) return 'discard'; // completes a meld
   if (bestDw <= knockThreshold(ctx.stockLeft)) return 'discard';       // lets us knock now
   return 'stock';
 }
@@ -78,19 +78,22 @@ export function chooseDraw(hand, ctx) {
 // Returns { card, knock } for an 11-card hand.
 export function chooseDiscard(hand, forbidden, ctx) {
   const options = hand.filter(c => c !== forbidden);
-  const evals = options.map(c => ({ c, a: analyze(hand.filter(x => x !== c)) }));
-  const minDw = Math.min(...evals.map(e => e.a.deadwood));
+  const evals = options.map(c => {
+    const rest = hand.filter(x => x !== c);
+    return { c, rest, deadwood: deadwoodOf(rest) };
+  });
+  const minDw = Math.min(...evals.map(e => e.deadwood));
 
   if (minDw <= knockThreshold(ctx.stockLeft)) {
     const pick = evals
-      .filter(e => e.a.deadwood === minDw)
+      .filter(e => e.deadwood === minDw)
       .sort((x, y) => value(y.c) - value(x.c) || y.c - x.c)[0];
     return { card: pick.c, knock: true };
   }
 
   let best = null;
   for (const e of evals) {
-    const score = e.a.deadwood - 2.5 * potential(e.a.deadwoodCards, ctx) + danger(e.c, ctx);
+    const score = e.deadwood - 2.5 * potential(analyze(e.rest).deadwoodCards, ctx) + danger(e.c, ctx);
     if (
       !best ||
       score < best.score - 1e-9 ||

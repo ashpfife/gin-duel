@@ -136,6 +136,17 @@ input[type="text"], input:not([type]), .field input {
 .share-row input { flex: 1; min-width: 0; font-size: 14px; padding: 10px 12px; }
 .row-buttons { margin-top: 16px; display: flex; gap: 8px; }
 
+.table-note { color: var(--ink-soft); font-size: 13px; line-height: 1.5; margin: 0 0 8px; }
+.luck-free { color: var(--ink-soft); }
+.hand-cell { font: inherit; color: inherit; background: none; border: 0; border-radius: 8px; margin: -6px; padding: 6px; text-align: left; cursor: pointer; }
+.hand-cell:hover { background: rgba(127, 127, 127, .14); }
+.hand-cell:focus-visible, .link:focus-visible { outline: 2px solid var(--gold); }
+.scores tr.best .place { background: var(--gold); color: var(--gold-ink); }
+.splits { margin: 20px 0 22px; }
+.splits ol { list-style: none; padding: 0; margin: 0; }
+.splits li { display: grid; gap: 2px; padding: 10px 0; border-top: 1px solid var(--panel-line); line-height: 1.5; }
+.link { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+
 /* ---------- game ---------- */
 .game { display: grid; gap: 14px; }
 .topbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -248,6 +259,16 @@ input[type="text"], input:not([type]), .field input {
 .laid-key { color: #6fc6ff; font-weight: 700; }
 .running b { font-size: 20px; }
 .modal .btn { width: 100%; margin-top: 10px; }
+.modal.watch { outline: none; }
+.watch-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.watch-head h2 { margin: 0; }
+.modal .watch-head .btn { width: auto; margin: 0; flex: none; }
+.watch-table { display: flex; align-items: center; justify-content: center; gap: 14px; color: var(--on-felt-soft); font-size: 14px; }
+.watch-table .card { --card-w: 46px; }
+.watch-controls { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.watch-controls span { min-width: 58px; text-align: center; color: var(--on-felt-soft); font-variant-numeric: tabular-nums; }
+.modal .watch-controls .btn { flex: 1; width: auto; margin: 0; padding: 11px 8px; }
+.watch-controls .btn:disabled { opacity: .4; cursor: default; }
 @keyframes fade { from { opacity: 0; } }
 
 #toast {
@@ -266,6 +287,9 @@ input[type="text"], input:not([type]), .field input {
   .fan .card { --card-w: 28px; }
   .pile .card { --card-w: 64px; }
   .hand-head .dw { margin-left: 0; }
+  .watch .group .card { margin-left: calc(var(--card-w) * -0.5); }
+  .watch .group .card:first-child { margin-left: 0; }
+  .scores th, .scores td { padding-left: 5px; padding-right: 5px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

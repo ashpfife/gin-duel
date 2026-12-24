@@ -1,8 +1,8 @@
 // Challenge links. Everything lives in the URL hash, so no server is needed:
-//   #c=<base64url JSON {v, s: seed, n: hands, p: [[name, moveLog], ...]}>
+//   #c=<base64url JSON {v: rules, s: seed, n: hands, p: [[name, moveLog], ...]}>
 // Scores are never trusted from the link: each player's move log is re-played
 // against the same deck to recompute their score.
-import { replay } from './engine.js';
+import { replay, RULES, LATEST_RULES } from './engine.js';
 
 function toB64Url(str) {
   const bytes = new TextEncoder().encode(str);
@@ -17,28 +17,32 @@ function fromB64Url(s) {
   return new TextDecoder().decode(Uint8Array.from(bin, ch => ch.charCodeAt(0)));
 }
 
-export function encodeChallenge({ seed, numHands, players }) {
+// The link was made by a newer version of the game than this page.
+export class NewerLinkError extends Error {}
+
+export function encodeChallenge({ seed, numHands, rules, players }) {
   return toB64Url(JSON.stringify({
-    v: 1, s: seed, n: numHands, p: players.map(p => [p.name, p.moves]),
+    v: rules, s: seed, n: numHands, p: players.map(p => [p.name, p.moves]),
   }));
 }
 
 export function decodeChallenge(code) {
   const d = JSON.parse(fromB64Url(code));
-  if (d.v !== 1 || typeof d.s !== 'string' || !Number.isInteger(d.n) || d.n < 1 || d.n > 9) {
+  if (Number.isInteger(d.v) && d.v > LATEST_RULES) throw new NewerLinkError();
+  if (!Number.isInteger(d.v) || !Object.hasOwn(RULES, d.v) || typeof d.s !== 'string' || !Number.isInteger(d.n) || d.n < 1 || d.n > 9) {
     throw new Error('Unrecognised challenge link');
   }
   const players = (Array.isArray(d.p) ? d.p : [])
     .filter(x => Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'string')
     .map(([name, moves]) => ({ name: name.slice(0, 24), moves }));
-  return { seed: d.s, numHands: d.n, players };
+  return { seed: d.s, numHands: d.n, rules: d.v, players };
 }
 
 // Re-play every player's moves; attaches verified results (or marks invalid).
-export function verifyPlayers(seed, numHands, players) {
+export function verifyPlayers(seed, numHands, rules, players) {
   return players.map(p => {
     try {
-      const r = replay(seed, numHands, p.moves);
+      const r = replay(seed, numHands, p.moves, rules);
       return { ...p, valid: true, results: r.results, total: r.total };
     } catch {
       return { ...p, valid: false, results: [], total: -Infinity };
@@ -46,12 +50,11 @@ export function verifyPlayers(seed, numHands, players) {
   });
 }
 
-// Add or replace a player (matched by move log, then by name).
-export function mergePlayers(list, entry) {
-  const out = list.filter(p => p.moves !== entry.moves && p.name !== entry.name);
-  out.push(entry);
-  return out;
-}
+export const samePlayer = (a, b) => a.name === b.name && a.moves === b.moves;
+
+// Add a player unless they're already listed. Two people can share a name, or
+// play a deck identically, so only a match on both counts as the same entry.
+export const mergePlayers = (list, entry) => [...list.filter(p => !samePlayer(p, entry)), entry];
 
 export function challengeUrl(data) {
   const base = location.href.split('#')[0];

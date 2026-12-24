@@ -81,6 +81,7 @@ input[type="text"], input:not([type]), .field input {
   background: transparent; color: var(--ink); width: 100%;
 }
 .field input:focus { outline: 2px solid var(--gold); outline-offset: 1px; border-color: transparent; }
+.field-note { margin: 2px 0 0; font-size: 14px; line-height: 1.45; color: var(--ink-soft); min-height: 2.9em; }
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .seg label { position: relative; }
 .seg input { position: absolute; opacity: 0; inset: 0; }

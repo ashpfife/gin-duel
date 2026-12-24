@@ -18,7 +18,14 @@ const byDeadwood = h => h.hands.player.filter(c => h.canDiscard(c))
   .map(card => ({ card, deadwood: h.deadwoodAfterDiscard(card) }))
   .sort((a, b) => a.deadwood - b.deadwood);
 
-// Plays the bot's own strategy, but with probability `slip` throws a so-so card.
+// Plays exactly as one of the bots would.
+export const playAs = strategy => h => {
+  h.draw(strategy.chooseDraw(h.hands.player, seenByPlayer(h)));
+  const { card, knock } = strategy.chooseDiscard(h.hands.player, h.takenFromDiscard, seenByPlayer(h));
+  h.discard(card, knock);
+};
+
+// Plays the original bot's strategy, but with probability `slip` throws a so-so card.
 export const steady = (slip = 0) => (h, rng) => {
   h.draw(bot.chooseDraw(h.hands.player, seenByPlayer(h)));
   const { card, knock } = bot.chooseDiscard(h.hands.player, h.takenFromDiscard, seenByPlayer(h));

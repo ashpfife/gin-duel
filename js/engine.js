@@ -6,6 +6,7 @@ import { newDeck, cardToChar, charToCard, label } from './cards.js';
 import { analyze, bestDefense, deadwoodOf } from './melds.js';
 import { greedyDefense } from './legacy.js';
 import * as bot from './bot.js';
+import { makeBot, SKILLS } from './bots.js';
 
 export const GIN_BONUS = 25;
 export const UNDERCUT_BONUS = 25;
@@ -17,16 +18,25 @@ export const KNOCK_LIMIT = 10;
 //   sharedStock: both sides draw from one pile, so taking a discard shifts every
 //   later stock card. Otherwise each side has its own pile, and your nth stock
 //   card is the same whatever anyone did before it.
+//   level: the bot's skill level, for versions that have one.
+const skilled = level => ({ level, bot: makeBot(SKILLS[level]), defense: bestDefense, sharedStock: false });
 export const RULES = {
   1: { bot, defense: greedyDefense, sharedStock: true },
   2: { bot, defense: bestDefense, sharedStock: false },
+  3: skilled('beginner'),
+  4: skilled('regular'),
+  5: skilled('expert'),
 };
-export const LATEST_RULES = 2;
+export const LATEST_RULES = 5;
+
+// The rules for new games at each level.
+export const LEVELS = { beginner: 3, regular: 4, expert: 5 };
+export const DEFAULT_RULES = LEVELS.regular;
 
 const other = who => (who === 'player' ? 'bot' : 'player');
 
 export class Hand {
-  constructor(seed, index, rules = LATEST_RULES) {
+  constructor(seed, index, rules = DEFAULT_RULES) {
     if (!Object.hasOwn(RULES, rules)) throw new Error(`Unknown rules ${rules}`);
     this.seed = seed;
     this.index = index;
@@ -208,7 +218,7 @@ export class Hand {
 }
 
 export class Match {
-  constructor(seed, numHands, rules = LATEST_RULES) {
+  constructor(seed, numHands, rules = DEFAULT_RULES) {
     this.seed = seed;
     this.numHands = numHands;
     this.rules = rules;
@@ -270,7 +280,7 @@ export function replayHand(seed, index, moves, rules, onStep) {
 }
 
 // Re-play a full match from its move log. Throws if the log is invalid.
-export function replay(seed, numHands, moveLog, rules = LATEST_RULES) {
+export function replay(seed, numHands, moveLog, rules = DEFAULT_RULES) {
   const parts = moveLog.split('_');
   if (parts.length !== numHands) throw new Error('Move log has the wrong number of hands');
   const results = [];
@@ -281,7 +291,7 @@ export function replay(seed, numHands, moveLog, rules = LATEST_RULES) {
 }
 
 // Rebuild an in-progress match from a (possibly partial) move log.
-export function restoreMatch(seed, numHands, moveLog, rules = LATEST_RULES) {
+export function restoreMatch(seed, numHands, moveLog, rules = DEFAULT_RULES) {
   const m = new Match(seed, numHands, rules);
   const parts = moveLog ? moveLog.split('_') : [''];
   parts.forEach((part, i) => {

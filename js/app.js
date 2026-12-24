@@ -1,9 +1,9 @@
 import { label, isRed, rank, suit, RANKS, SUITS, bySuitThenRank, byRankThenSuit } from './cards.js';
 import { analyze } from './melds.js';
-import { restoreMatch, LATEST_RULES } from './engine.js';
+import { restoreMatch, RULES, LEVELS } from './engine.js';
 import { randomSeed } from './rng.js';
 import { decodeChallenge, verifyPlayers, mergePlayers, samePlayer, challengeUrl, NewerLinkError } from './share.js';
-import { dailySeed, dailyDay, dayName } from './daily.js';
+import { dailySeed, dailyDay, dailyRules, dayName } from './daily.js';
 import { reviewHand, firstSplit, describe } from './review.js';
 import { matchLuck } from './luck.js';
 
@@ -31,6 +31,14 @@ const gameKey = (seed, n, rules) => `${seed}|${n}${rules === 1 ? '' : `|r${rules
 const esc = s => String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const tone = n => (n > 0 ? 'pos' : n < 0 ? 'neg' : '');
 const signed = n => (n > 0 ? `+${n}` : `${n}`);
+const LEVEL_NAMES = { beginner: 'Beginner', regular: 'Regular', expert: 'Expert' };
+const botName = rules => (RULES[rules].level ? `${LEVEL_NAMES[RULES[rules].level]} bot` : 'Bot');
+const botTag = rules => (RULES[rules].level ? ` · ${botName(rules)}` : '');
+const LEVEL_NOTES = {
+  beginner: 'Collects pairs, grabs hopeful discards and doesn’t watch what you take.',
+  regular: 'Counts cards and watches what you take, but knocks as soon as it can.',
+  expert: 'Plays the odds, guards its discards and waits for gin when it’s close.',
+};
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 function toast(msg) {
@@ -119,6 +127,9 @@ function showHome() {
   state = { screen: 'home' };
   const name = store.get('name', '');
   const recent = store.get('recent', []).slice(0, 5);
+  const savedLevel = store.get('level');
+  const level = Object.hasOwn(LEVELS, savedLevel ?? '') ? savedLevel : 'regular';
+  const today = dayName(new Date());
   app.innerHTML = `
   <section class="panel home">
     <div class="brand">
@@ -134,8 +145,14 @@ function showHome() {
           ${[1, 3, 5].map(n => `<label><input type="radio" name="hands" value="${n}" ${n === 3 ? 'checked' : ''}><span>${plural(n, 'hand')}</span></label>`).join('')}
         </div>
       </fieldset>
+      <fieldset class="field"><legend>Bot</legend>
+        <div class="seg">
+          ${Object.keys(LEVELS).map(l => `<label><input type="radio" name="level" value="${l}" ${l === level ? 'checked' : ''}><span>${LEVEL_NAMES[l]}</span></label>`).join('')}
+        </div>
+        <p class="field-note" id="levelNote" role="status">${LEVEL_NOTES[level]}</p>
+      </fieldset>
       <button class="btn primary big" type="submit">Deal a new duel</button>
-      <button class="btn ghost" type="button" id="daily">Play today’s daily deck (3 hands)</button>
+      <button class="btn ghost" type="button" id="daily">Play today’s daily deck (3 hands${RULES[dailyRules(today)].level ? `, ${botName(dailyRules(today))}` : ''})</button>
     </form>
     ${recent.length ? `<div class="recent"><h3>Your recent duels</h3>${recent.map(r => `
       <a class="recent-row" href="#c=${r.code}"><span>${esc(r.title)}</span><b class="${r.total >= 0 ? 'pos' : 'neg'}">${signed(r.total)}</b></a>`).join('')}</div>` : ''}
@@ -144,21 +161,26 @@ function showHome() {
       ${rulesHtml()}
     </details>
   </section>`;
-  const begin = (seed, n) => {
+  const begin = (seed, n, rules) => {
     const nm = document.getElementById('name').value.trim();
     if (!nm) { document.getElementById('name').focus(); return toast('Enter your name first.'); }
     store.set('name', nm);
-    const key = gameKey(seed, n, LATEST_RULES);
-    const code = challengeUrl({ seed, numHands: n, rules: LATEST_RULES, players: [] }).split('#c=')[1];
+    const key = gameKey(seed, n, rules);
+    const code = challengeUrl({ seed, numHands: n, rules, players: [] }).split('#c=')[1];
     if (!store.get('played.' + key)) store.set('progress.' + key, { name: nm, log: '' });
     setHash(code);
     route();
   };
   document.getElementById('startForm').addEventListener('submit', e => {
     e.preventDefault();
-    begin(randomSeed(), Number(new FormData(e.target).get('hands')));
+    const form = new FormData(e.target);
+    store.set('level', form.get('level'));
+    begin(randomSeed(), Number(form.get('hands')), LEVELS[form.get('level')]);
   });
-  document.getElementById('daily').addEventListener('click', () => begin(dailySeed(dayName(new Date())), 3));
+  app.querySelectorAll('[name=level]').forEach(el => el.addEventListener('change', () => {
+    document.getElementById('levelNote').textContent = LEVEL_NOTES[el.value];
+  }));
+  document.getElementById('daily').addEventListener('click', () => begin(dailySeed(today), 3, dailyRules(today)));
 }
 
 function rulesHtml() {
@@ -182,7 +204,7 @@ function showIntro(data) {
   const lead = players[0];
   app.innerHTML = `
   <section class="panel intro">
-    <p class="eyebrow">Gin Duel · ${plural(data.numHands, 'hand')}</p>
+    <p class="eyebrow">Gin Duel · ${plural(data.numHands, 'hand')}${botTag(data.rules)}</p>
     ${lead
       ? `<h1>${esc(lead.name)} challenged you</h1>
          <p class="tagline">${players.length === 1 ? `${esc(lead.name)} played this exact deck against the bot and finished` : 'Scores to beat on this exact deck:'}
@@ -348,7 +370,7 @@ function renderGame() {
     </header>
 
     <div class="opponent">
-      <div class="who"><span class="avatar">🤖</span> Bot <small>${plural(h.hands.bot.length, 'card')}</small></div>
+      <div class="who"><span class="avatar">🤖</span> ${botName(state.rules)} <small>${plural(h.hands.bot.length, 'card')}</small></div>
       <div class="fan">${h.hands.bot.map(() => backHtml()).join('')}</div>
     </div>
 
@@ -450,7 +472,7 @@ function showResults(seed, numHands, rules) {
   // Remember in recent list
   const recent = store.get('recent', []).filter(r => r.key !== key);
   recent.unshift({ key, code, total: me.total,
-    title: day ? `Daily deck ${day}` : `${plural(numHands, 'hand')} · ${rivals.length ? 'vs ' + rivals.map(o => o.name).join(', ') : 'no rivals yet'}` });
+    title: day ? `Daily deck ${day}` : `${plural(numHands, 'hand')}${botTag(rules)} · ${rivals.length ? 'vs ' + rivals.map(o => o.name).join(', ') : 'no rivals yet'}` });
   store.set('recent', recent.slice(0, 10));
 
   let headline, sub;
@@ -471,7 +493,7 @@ function showResults(seed, numHands, rules) {
 
   app.innerHTML = `
   <section class="panel results">
-    <p class="eyebrow">Gin Duel · ${day ? 'Daily deck ' + day : plural(numHands, 'hand')}</p>
+    <p class="eyebrow">Gin Duel · ${day ? 'Daily deck ' + day : plural(numHands, 'hand')}${botTag(rules)}</p>
     <h1>${headline}</h1>
     <p class="tagline">${sub}</p>
     <div class="table-wrap"><table class="scores">
@@ -497,7 +519,7 @@ function showResults(seed, numHands, rules) {
     <details class="rules"><summary>How scoring works</summary>${rulesHtml()}</details>
   </section>`;
 
-  const shareText = `I scored ${signed(me.total)} against the bot in Gin Duel. Same deck — can you beat me?`;
+  const shareText = `I scored ${signed(me.total)} against the ${RULES[rules].level ? botName(rules) : 'bot'} in Gin Duel. Same deck — can you beat me?`;
   document.getElementById('copyBtn').addEventListener('click', async () => {
     const input = document.getElementById('shareUrl');
     try { await navigator.clipboard.writeText(input.value); toast('Link copied — send it to your rival.'); }

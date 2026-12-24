@@ -1,8 +1,11 @@
 import { label, isRed, rank, suit, RANKS, SUITS, bySuitThenRank, byRankThenSuit } from './cards.js';
 import { analyze } from './melds.js';
-import { restoreMatch } from './engine.js';
+import { restoreMatch, LATEST_RULES } from './engine.js';
 import { randomSeed } from './rng.js';
-import { decodeChallenge, verifyPlayers, mergePlayers, challengeUrl } from './share.js';
+import { decodeChallenge, verifyPlayers, mergePlayers, samePlayer, challengeUrl, NewerLinkError } from './share.js';
+import { dailySeed, dailyDay, dayName } from './daily.js';
+import { reviewHand, firstSplit, describe } from './review.js';
+import { matchLuck } from './luck.js';
 
 const app = document.getElementById('app');
 const BOT_DRAW_DELAY = 650;
@@ -21,10 +24,12 @@ const store = {
     try { localStorage.removeItem('ginDuel.' + key); } catch { /* ignore */ }
   },
 };
-const gameKey = (seed, n) => `${seed}|${n}`;
+// Rules-1 keys have no suffix, so games saved before rules were versioned still load.
+const gameKey = (seed, n, rules) => `${seed}|${n}${rules === 1 ? '' : `|r${rules}`}`;
 
 // ---------- helpers ----------
 const esc = s => String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+const tone = n => (n > 0 ? 'pos' : n < 0 ? 'neg' : '');
 const signed = n => (n > 0 ? `+${n}` : `${n}`);
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
@@ -74,6 +79,8 @@ const typeTag = r => ({ dead: 'dead', gin: 'gin', undercut: 'undercut', knock: '
 let state = { screen: 'home' };
 let botTimer = null;
 const clearBot = () => { clearTimeout(botTimer); botTimer = null; };
+let solver = null;
+const stopSolver = () => { solver?.terminate(); solver = null; };
 
 function setHash(code) {
   history.replaceState(null, '', code ? `#c=${code}` : location.pathname + location.search);
@@ -82,26 +89,28 @@ function setHash(code) {
 function linkData() {
   const m = location.hash.match(/^#c=([A-Za-z0-9_-]+)/);
   if (!m) return null;
-  try { return decodeChallenge(m[1]); } catch { return 'invalid'; }
+  try { return decodeChallenge(m[1]); } catch (e) { return e instanceof NewerLinkError ? 'newer' : 'invalid'; }
 }
 
 // ---------- routing ----------
 function route() {
   clearBot();
+  stopSolver();
   const data = linkData();
   if (!data) return showHome();
   if (data === 'invalid') { toast('That challenge link looks broken.'); setHash(null); return showHome(); }
-  const key = gameKey(data.seed, data.numHands);
+  if (data === 'newer') { toast('That link needs a newer version. Refresh the page and try again.'); setHash(null); return showHome(); }
+  const key = gameKey(data.seed, data.numHands, data.rules);
   const played = store.get('played.' + key);
   if (played) {
     // Remember everyone we've seen on this deck so far.
     let known = played.others || [];
-    for (const p of data.players) if (p.moves !== played.moves) known = mergePlayers(known, p);
+    for (const p of data.players) if (!samePlayer(p, played)) known = mergePlayers(known, p);
     store.set('played.' + key, { ...played, others: known });
-    return showResults(data.seed, data.numHands);
+    return showResults(data.seed, data.numHands, data.rules);
   }
   const progress = store.get('progress.' + key);
-  if (progress) return startGame(data.seed, data.numHands, progress.name, data.players, progress.log);
+  if (progress) return startGame(data.seed, data.numHands, data.rules, progress.name, data.players, progress.log);
   return showIntro(data);
 }
 
@@ -110,8 +119,6 @@ function showHome() {
   state = { screen: 'home' };
   const name = store.get('name', '');
   const recent = store.get('recent', []).slice(0, 5);
-  const today = new Date();
-  const dailySeed = `daily-${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   app.innerHTML = `
   <section class="panel home">
     <div class="brand">
@@ -141,8 +148,8 @@ function showHome() {
     const nm = document.getElementById('name').value.trim();
     if (!nm) { document.getElementById('name').focus(); return toast('Enter your name first.'); }
     store.set('name', nm);
-    const key = gameKey(seed, n);
-    const code = challengeUrl({ seed, numHands: n, players: [] }).split('#c=')[1];
+    const key = gameKey(seed, n, LATEST_RULES);
+    const code = challengeUrl({ seed, numHands: n, rules: LATEST_RULES, players: [] }).split('#c=')[1];
     if (!store.get('played.' + key)) store.set('progress.' + key, { name: nm, log: '' });
     setHash(code);
     route();
@@ -151,12 +158,12 @@ function showHome() {
     e.preventDefault();
     begin(randomSeed(), Number(new FormData(e.target).get('hands')));
   });
-  document.getElementById('daily').addEventListener('click', () => begin(dailySeed, 3));
+  document.getElementById('daily').addEventListener('click', () => begin(dailySeed(dayName(new Date())), 3));
 }
 
 function rulesHtml() {
   return `<ul>
-    <li><b>The duel:</b> you and your friend each play the bot on an identical deck — same deals, same stock order. The bot is deterministic, so any difference in the result comes from your decisions.</li>
+    <li><b>The duel:</b> you and your friend each play the bot on an identical deck — same deals, same stock cards. Your next stock card is the same whatever your friend did, and the bot has no randomness, so any difference in the result comes from your decisions.</li>
     <li><b>Your score</b> is points you win minus points the bot wins across all hands. Higher beats your friend.</li>
     <li><b>Each turn:</b> draw from the stock or take the top discard, then discard one card. You can’t throw back the card you just picked up.</li>
     <li><b>Melds</b> are sets (3–4 of a rank) or runs (3+ in a suit, ace low). Your hand is arranged into the best melds automatically. Everything else is <b>deadwood</b> (face cards 10, ace 1).</li>
@@ -169,7 +176,7 @@ function rulesHtml() {
 // ---------- challenge intro ----------
 function showIntro(data) {
   state = { screen: 'intro' };
-  const players = verifyPlayers(data.seed, data.numHands, data.players).filter(p => p.valid)
+  const players = verifyPlayers(data.seed, data.numHands, data.rules, data.players).filter(p => p.valid)
     .sort((a, b) => b.total - a.total);
   const name = store.get('name', '');
   const lead = players[0];
@@ -195,20 +202,20 @@ function showIntro(data) {
     const nm = document.getElementById('name').value.trim();
     if (!nm) return;
     store.set('name', nm);
-    store.set('progress.' + gameKey(data.seed, data.numHands), { name: nm, log: '' });
-    startGame(data.seed, data.numHands, nm, data.players, '');
+    store.set('progress.' + gameKey(data.seed, data.numHands, data.rules), { name: nm, log: '' });
+    startGame(data.seed, data.numHands, data.rules, nm, data.players, '');
   });
 }
 
 // ---------- game ----------
-function startGame(seed, numHands, name, rivals, log) {
+function startGame(seed, numHands, rules, name, rivals, log) {
   let match;
-  try { match = restoreMatch(seed, numHands, log || ''); }
-  catch { match = restoreMatch(seed, numHands, ''); }
-  const verifiedRivals = verifyPlayers(seed, numHands, rivals).filter(p => p.valid);
+  try { match = restoreMatch(seed, numHands, log || '', rules); }
+  catch { match = restoreMatch(seed, numHands, '', rules); }
+  const verifiedRivals = verifyPlayers(seed, numHands, rules, rivals).filter(p => p.valid);
   const best = verifiedRivals.sort((a, b) => b.total - a.total)[0] || null;
   state = {
-    screen: 'game', seed, numHands, name, rivals, match, target: best,
+    screen: 'game', seed, numHands, rules, name, rivals, match, target: best,
     selected: null, sort: store.get('sort', 'suit'), message: '', botBusy: false,
   };
   if (match.hand.phase === 'over') { renderGame(); return; }
@@ -232,8 +239,8 @@ function openingMessage() {
 }
 
 function saveProgress() {
-  const { seed, numHands, name, match } = state;
-  store.set('progress.' + gameKey(seed, numHands), { name, log: match.liveLog });
+  const { seed, numHands, rules, name, match } = state;
+  store.set('progress.' + gameKey(seed, numHands, rules), { name, log: match.liveLog });
 }
 
 function scheduleBot() {
@@ -310,11 +317,11 @@ function nextHand() {
 }
 
 function finishMatch() {
-  const { seed, numHands, name, rivals, match } = state;
-  const key = gameKey(seed, numHands);
+  const { seed, numHands, rules, name, rivals, match } = state;
+  const key = gameKey(seed, numHands, rules);
   store.set('played.' + key, { name, moves: match.moveLog, others: rivals });
   store.remove('progress.' + key);
-  showResults(seed, numHands);
+  showResults(seed, numHands, rules);
 }
 
 function renderGame() {
@@ -347,7 +354,7 @@ function renderGame() {
 
     <div class="table">
       <button type="button" class="pile stock ${canDraw ? 'live' : ''}" id="stock" ${canDraw ? '' : 'disabled'} aria-label="Draw from stock">
-        ${backHtml()}<span class="count">${h.stock.length}</span><span class="pile-label">Stock</span>
+        ${backHtml()}<span class="count">${h.stockLeft}</span><span class="pile-label">Stock</span>
       </button>
       <div class="pile discard ${canDraw && h.discardPile.length ? 'live' : ''}">
         ${h.discardPile.length > 1 ? `<div class="under">${backHtml('ghost')}</div>` : ''}
@@ -409,8 +416,8 @@ function handOverHtml(h) {
         { laid: info.laid || [], cardAttrs: () => 'tabindex="-1"' })}</div>
     </div>`;
   };
-  const tone = r.playerScore > 0 ? 'win' : r.playerScore < 0 ? 'loss' : 'even';
-  return `<div class="overlay"><div class="modal ${tone}" role="dialog" aria-labelledby="hoTitle">
+  const mood = r.playerScore > 0 ? 'win' : r.playerScore < 0 ? 'loss' : 'even';
+  return `<div class="overlay"><div class="modal ${mood}" role="dialog" aria-labelledby="hoTitle">
     <p class="eyebrow">Hand ${h.index + 1} of ${state.match.numHands}</p>
     <h2 id="hoTitle">${esc(resultSentence(r))}</h2>
     <p class="hand-score">This hand: <b class="${r.playerScore > 0 ? 'pos' : r.playerScore < 0 ? 'neg' : ''}">${signed(r.playerScore)}</b></p>
@@ -424,54 +431,63 @@ function handOverHtml(h) {
 }
 
 // ---------- results ----------
-function showResults(seed, numHands) {
+function showResults(seed, numHands, rules) {
   state = { screen: 'results' };
-  const key = gameKey(seed, numHands);
+  const key = gameKey(seed, numHands, rules);
   const mine = store.get('played.' + key);
-  let list = mergePlayers(mine.others || [], { name: mine.name, moves: mine.moves });
-  const verified = verifyPlayers(seed, numHands, list).filter(p => p.valid).sort((a, b) => b.total - a.total);
-  const me = verified.find(p => p.moves === mine.moves);
-  const others = verified.filter(p => p !== me);
-  const url = challengeUrl({ seed, numHands, players: verified.map(p => ({ name: p.name, moves: p.moves })) });
-  setHash(url.split('#c=')[1]);
+  const others = verifyPlayers(seed, numHands, rules, (mine.others || []).filter(p => !samePlayer(p, mine)));
+  const [me] = verifyPlayers(seed, numHands, rules, [{ name: mine.name, moves: mine.moves }]);
+  // On a tie you're listed first.
+  const verified = [me, ...others].filter(p => p.valid).sort((a, b) => b.total - a.total);
+  const rivals = verified.filter(p => p !== me);
+  const place = p => 1 + verified.filter(q => q.total > p.total).length;
+  const day = dailyDay(seed);
+  const url = challengeUrl({ seed, numHands, rules, players: verified.map(p => ({ name: p.name, moves: p.moves })) });
+  const code = url.split('#c=')[1];
+  if (!me.valid) return showUnverified(key, numHands, verified);
+  setHash(code);
 
   // Remember in recent list
   const recent = store.get('recent', []).filter(r => r.key !== key);
-  recent.unshift({ key, code: url.split('#c=')[1], total: me.total,
-    title: seed.startsWith('daily-') ? `Daily deck ${seed.slice(6)}` : `${plural(numHands, 'hand')} · ${others.length ? 'vs ' + others.map(o => o.name).join(', ') : 'no rivals yet'}` });
+  recent.unshift({ key, code, total: me.total,
+    title: day ? `Daily deck ${day}` : `${plural(numHands, 'hand')} · ${rivals.length ? 'vs ' + rivals.map(o => o.name).join(', ') : 'no rivals yet'}` });
   store.set('recent', recent.slice(0, 10));
 
   let headline, sub;
-  if (!others.length) {
+  if (!rivals.length) {
     headline = `You finished ${signed(me.total)} against the bot`;
     sub = 'Now send this exact deck to someone and see if they can beat you.';
   } else {
-    const rank = verified.indexOf(me) + 1;
-    const rival = others[0];
-    if (rank === 1) {
-      const margin = me.total - rival.total;
-      headline = margin === 0 ? `Dead even with ${esc(rival.name)}` : `You beat ${esc(rival.name)} by ${margin}`;
-    } else {
-      const leader = verified[0];
-      headline = `${esc(leader.name)} beat you by ${leader.total - me.total}`;
-    }
-    sub = `Same deck, same bot. You finished ${signed(me.total)}.` + (others.length > 1 ? ` You placed #${rank} of ${verified.length}.` : '');
+    const rival = rivals[0]; // the best of them
+    const margin = me.total - rival.total;
+    headline = margin === 0 ? `Dead even with ${esc(rival.name)}`
+      : margin > 0 ? `You beat ${esc(rival.name)} by ${margin}` : `${esc(rival.name)} beat you by ${-margin}`;
+    sub = `Same deck, same bot. You finished ${signed(me.total)}.` + (rivals.length > 1 ? ` You placed #${place(me)} of ${verified.length}.` : '');
   }
+
+  for (const p of verified) p.adjusted = Math.round(p.total - matchLuck(seed, p.moves, rules));
+  const handCell = (i, playerIndex, r) => `<td><button type="button" class="hand-cell" data-watch="${playerIndex}" data-hand="${i}"
+    aria-label="Watch ${esc(verified[playerIndex].name)}’s hand ${i + 1}"><b class="${tone(r.playerScore)}">${signed(r.playerScore)}</b><small class="tag ${typeTag(r)}">${typeTag(r)}</small></button></td>`;
 
   app.innerHTML = `
   <section class="panel results">
-    <p class="eyebrow">Gin Duel · ${seed.startsWith('daily-') ? 'Daily deck ' + esc(seed.slice(6)) : plural(numHands, 'hand')}</p>
+    <p class="eyebrow">Gin Duel · ${day ? 'Daily deck ' + day : plural(numHands, 'hand')}</p>
     <h1>${headline}</h1>
     <p class="tagline">${sub}</p>
     <div class="table-wrap"><table class="scores">
-      <thead><tr><th>Player</th>${Array.from({ length: numHands }, (_, i) => `<th>H${i + 1}</th>`).join('')}<th>Total</th></tr></thead>
-      <tbody>${verified.map((p, i) => `<tr class="${p === me ? 'me' : ''}">
-        <td><span class="place">${i + 1}</span>${esc(p.name)}${p === me ? ' <small>(you)</small>' : ''}</td>
-        ${p.results.map(r => `<td><b class="${r.playerScore > 0 ? 'pos' : r.playerScore < 0 ? 'neg' : ''}">${signed(r.playerScore)}</b><small class="tag ${typeTag(r)}">${typeTag(r)}</small></td>`).join('')}
-        <td class="total ${p.total >= 0 ? 'pos' : 'neg'}">${signed(p.total)}</td></tr>`).join('')}
+      <thead><tr><th>Player</th><th>Total</th>${Array.from({ length: numHands }, (_, i) => `<th>H${i + 1}</th>`).join('')}<th>Luck-free</th></tr></thead>
+      <tbody id="scoreRows">${verified.map((p, i) => `<tr class="${p === me ? 'me' : ''}">
+        <td><span class="place">${place(p)}</span>${esc(p.name)}${p === me ? ' <small>(you)</small>' : ''}</td>
+        <td class="total ${p.total >= 0 ? 'pos' : 'neg'}">${signed(p.total)}</td>
+        ${p.results.map((r, h) => handCell(h, i, r)).join('')}
+        <td class="luck-free">${signed(p.adjusted)}</td></tr>`).join('')}
+        <tr class="best" id="bestRow"><td><span class="place">★</span>Best line</td><td class="total">…</td>${'<td>…</td>'.repeat(numHands)}<td></td></tr>
       </tbody></table></div>
+    <p class="table-note">Tap a hand to watch it. <b>Luck-free</b> is an estimate of the score without lucky or unlucky draws; the total still decides the duel. <b>Best line</b> is the best a solver that can see every card could find.</p>
+    <p class="table-note" id="bestNote" role="status">Looking for the best line…</p>
+    ${splitsHtml(seed, rules, me, rivals, verified)}
     <div class="share">
-      <h3>${others.length ? 'Send the updated standings' : 'Challenge someone'}</h3>
+      <h3>${rivals.length ? 'Send the updated standings' : 'Challenge someone'}</h3>
       <p>Anyone who opens this link plays the identical deck. Their score is added to the table, so have them send the link back.</p>
       <div class="share-row"><input id="shareUrl" readonly value="${esc(url)}" aria-label="Challenge link">
         <button class="btn primary" id="copyBtn" type="button">Copy link</button></div>
@@ -490,7 +506,134 @@ function showResults(seed, numHands) {
   document.getElementById('nativeShare')?.addEventListener('click', () => {
     navigator.share({ title: 'Gin Duel challenge', text: shareText, url }).catch(() => {});
   });
-  document.getElementById('newBtn').addEventListener('click', e => { e.preventDefault(); setHash(null); showHome(); });
+  document.getElementById('newBtn').addEventListener('click', e => { e.preventDefault(); stopSolver(); setHash(null); showHome(); });
+  app.querySelectorAll('[data-watch]').forEach(el => el.addEventListener('click', () => {
+    const p = verified[Number(el.dataset.watch)], i = Number(el.dataset.hand);
+    watchHand({ name: p === me ? 'You' : p.name, seed, index: i, rules, moves: p.moves.split('_')[i], step: Number(el.dataset.step ?? 0) });
+  }));
+  findBestLine(seed, numHands, rules, key, verified, me);
+}
+
+// Your saved moves don't replay under the rules they were saved with.
+function showUnverified(key, numHands, verified) {
+  app.innerHTML = `
+  <section class="panel results">
+    <p class="eyebrow">Gin Duel · ${plural(numHands, 'hand')}</p>
+    <h1>This saved game can’t be checked</h1>
+    <p class="tagline">Your saved moves don’t match this deck, so there’s no score to show. You can play the deck again.</p>
+    ${verified.length ? `<ol class="board">${verified.map(p => `<li><span>${esc(p.name)}</span><b class="${tone(p.total)}">${signed(p.total)}</b></li>`).join('')}</ol>` : ''}
+    <div class="row-buttons"><button type="button" class="btn primary" id="againBtn">Play this deck again</button>
+      <a class="btn ghost" href="./">Home</a></div>
+  </section>`;
+  document.getElementById('againBtn').addEventListener('click', () => { store.remove('played.' + key); route(); });
+}
+
+// Hand by hand, the first choice you and your top rival made differently
+// (skipping rivals who played exactly as you did: there's nothing to compare).
+function splitsHtml(seed, rules, me, rivals, verified) {
+  const rival = rivals.find(p => p.moves !== me.moves);
+  if (!rival) return '';
+  const theirs = rival.moves.split('_');
+  const rows = me.moves.split('_').map((moves, i) => {
+    const split = firstSplit(reviewHand(seed, i, moves, rules), reviewHand(seed, i, theirs[i], rules));
+    if (!split) return `<li><b>Hand ${i + 1}</b><span>You played it identically.</span></li>`;
+    const watch = (p, text) => `<button type="button" class="link" data-watch="${verified.indexOf(p)}" data-hand="${i}" data-step="${split.step}">${text}</button>`;
+    return `<li><b>Hand ${i + 1}, turn ${split.turn}</b>
+      <span>You ${watch(me, esc(describe(split.a)))} <b class="${tone(me.results[i].playerScore)}">(${signed(me.results[i].playerScore)})</b>.
+      ${esc(rival.name)} ${watch(rival, esc(describe(split.b)))} <b class="${tone(rival.results[i].playerScore)}">(${signed(rival.results[i].playerScore)})</b>.</span></li>`;
+  });
+  return `<div class="splits"><h3>Where you and ${esc(rival.name)} split</h3><ol>${rows.join('')}</ol></div>`;
+}
+
+// Fill in the "Best line" row from a worker, one hand at a time.
+function findBestLine(seed, numHands, rules, key, verified, me) {
+  stopSolver();
+  const row = document.getElementById('bestRow'), note = document.getElementById('bestNote');
+  const found = [];
+  const show = hand => {
+    // The search isn't exhaustive, so a player may have found something better.
+    const top = verified.map(p => ({ name: p === me ? 'You' : p.name, score: p.results[hand.index].playerScore, moves: p.moves.split('_')[hand.index] }))
+      .reduce((a, b) => (b.score > a.score ? b : a), { name: 'Best line', ...hand });
+    found[hand.index] = top;
+    const cell = row.children[hand.index + 2];
+    cell.innerHTML = `<button type="button" class="hand-cell" aria-label="Watch the best line for hand ${hand.index + 1}"><b class="${tone(top.score)}">${signed(top.score)}</b><small class="tag">watch</small></button>`;
+    cell.firstChild.addEventListener('click', () => watchHand({ name: top.name, seed, index: hand.index, rules, moves: top.moves, step: 0 }));
+    if (found.filter(Boolean).length < numHands) return;
+    const total = found.reduce((a, f) => a + f.score, 0);
+    row.children[1].textContent = signed(total);
+    note.textContent = me.total === total ? 'You played the best line there is, as far as we can tell.'
+      : `You finished ${total - me.total} short of the best line.`;
+  };
+  const saved = store.get('best.' + key);
+  if (saved) return saved.forEach(show);
+  const giveUp = () => { stopSolver(); row.remove(); note.remove(); };
+  try { solver = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }); } catch { return giveUp(); }
+  const hands = [];
+  solver.onerror = giveUp;
+  solver.onmessage = ({ data }) => {
+    hands.push(data);
+    show(data);
+    if (hands.length === numHands) { stopSolver(); store.set('best.' + key, hands); }
+  };
+  solver.postMessage({ seed, numHands, rules });
+}
+
+// ---------- hand replay ----------
+function watchHand({ name, seed, index, rules, moves, step }) {
+  const { events, frames, result } = reviewHand(seed, index, moves, rules);
+  const opener = document.activeElement;
+  const box = document.createElement('div');
+  box.className = 'overlay';
+  box.innerHTML = '<div class="modal watch" role="dialog" aria-modal="true" aria-labelledby="watchTitle" tabindex="-1"></div>';
+  const modal = box.firstChild;
+  document.body.append(box);
+  const last = frames.length - 1;
+  const who = e => (e.who === 'bot' ? 'The bot' : name);
+  const close = () => { box.remove(); document.removeEventListener('keydown', onKey); window.removeEventListener('hashchange', close); opener?.focus?.(); };
+  const go = to => { step = Math.max(0, Math.min(last, to)); draw(); };
+  const draw = () => {
+    const f = frames[step], prev = events[step - 1], next = events[step];
+    const focused = document.activeElement?.dataset?.go;
+    const side = (cards, title, isNext) => `<div class="reveal">
+      <div class="reveal-head"><b>${esc(title)}</b><span>Deadwood ${analyze(cards).deadwood}</span></div>
+      <div class="hand small">${groupsHtml(analyze(cards), { cardAttrs: () => 'tabindex="-1"',
+        cardCls: c => [c === f.lastDrawn && isNext ? 'new' : '', next?.type === 'discard' && isNext && c === next.card ? 'selected' : ''].join(' ') })}</div></div>`;
+    modal.innerHTML = `
+      <div class="watch-head"><div><p class="eyebrow">Hand ${index + 1}</p><h2 id="watchTitle">${esc(name)} vs the bot</h2></div>
+        <button type="button" class="btn tiny" data-go="close">Close</button></div>
+      ${side(f.bot, 'Bot', next?.who === 'bot')}
+      <div class="watch-table"><span>Stock: ${f.stockLeft}</span><span>Discard</span>${f.discardCount ? cardHtml(f.discardTop, { attrs: 'tabindex="-1"' }) : '<div class="card empty"></div>'}</div>
+      ${side(f.player, name, next?.who === 'player')}
+      <p class="status yours" role="status">${step === last ? `${result.type === 'dead' ? 'The stock ran out' : `${prev.who === 'bot' ? 'The bot' : esc(name)} ${result.type === 'gin' ? 'went gin' : 'knocked'}`}. Score: ${signed(result.playerScore)}`
+        : prev ? `${esc(who(prev))} ${esc(describe(prev))}.` : 'The deal.'}</p>
+      <div class="watch-controls">
+        <button type="button" class="btn" data-go="start" ${step === 0 ? 'disabled' : ''}>Start</button>
+        <button type="button" class="btn" data-go="back" ${step === 0 ? 'disabled' : ''}>Back</button>
+        <span>${step} / ${last}</span>
+        <button type="button" class="btn primary" data-go="next" ${step === last ? 'disabled' : ''}>Next</button>
+        <button type="button" class="btn" data-go="end" ${step === last ? 'disabled' : ''}>End</button>
+      </div>`;
+    const target = focused && modal.querySelector(`[data-go="${focused}"]:not(:disabled)`);
+    (target || modal).focus();
+  };
+  const controls = { close, start: () => go(0), back: () => go(step - 1), next: () => go(step + 1), end: () => go(last) };
+  const onKey = e => {
+    const action = { Escape: 'close', ArrowLeft: 'back', ArrowRight: 'next', Home: 'start', End: 'end' }[e.key];
+    if (action) { e.preventDefault(); controls[action](); return; }
+    if (e.key !== 'Tab') return; // keep focus inside the dialog
+    const stops = [...modal.querySelectorAll('[data-go]:not(:disabled)')];
+    const at = stops.indexOf(document.activeElement);
+    e.preventDefault();
+    stops[(at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length].focus();
+  };
+  document.addEventListener('keydown', onKey);
+  window.addEventListener('hashchange', close);
+  box.addEventListener('click', e => {
+    if (e.target === box) return close();
+    const button = e.target.closest('[data-go]');
+    if (button) controls[button.dataset.go]();
+  });
+  draw();
 }
 
 window.addEventListener('hashchange', route);

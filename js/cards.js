@@ -7,6 +7,7 @@ export const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q
 export const rank = c => c % 13;
 export const suit = c => Math.floor(c / 13);
 export const value = c => Math.min(rank(c) + 1, 10);
+export const sumValues = cards => cards.reduce((a, c) => a + value(c), 0);
 export const isRed = c => suit(c) === 1 || suit(c) === 2;
 export const label = c => RANKS[rank(c)] + SUITS[suit(c)];
 

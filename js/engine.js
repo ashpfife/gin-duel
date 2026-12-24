@@ -1,21 +1,36 @@
 // Game engine: one hand of gin rummy between the player and the bot, plus a
-// match of several hands. Everything is deterministic from (seed, hand index,
-// player moves), so any result can be re-played and verified from its move log.
+// match of several hands. Everything is deterministic from (rules, seed, hand
+// index, player moves), so any result can be re-played and verified from its move log.
 import { rngFromSeed, shuffle } from './rng.js';
 import { newDeck, cardToChar, charToCard, label } from './cards.js';
-import { analyze, bestDefense } from './melds.js';
+import { analyze, bestDefense, deadwoodOf } from './melds.js';
+import { greedyDefense } from './legacy.js';
 import * as bot from './bot.js';
 
 export const GIN_BONUS = 25;
 export const UNDERCUT_BONUS = 25;
 export const KNOCK_LIMIT = 10;
 
+// Every link says which rules it was played under. Published rules never change:
+// to alter the bot, the deal or the scoring, add a new version here and record
+// games for it in test/golden (see README).
+//   sharedStock: both sides draw from one pile, so taking a discard shifts every
+//   later stock card. Otherwise each side has its own pile, and your nth stock
+//   card is the same whatever anyone did before it.
+export const RULES = {
+  1: { bot, defense: greedyDefense, sharedStock: true },
+  2: { bot, defense: bestDefense, sharedStock: false },
+};
+export const LATEST_RULES = 2;
+
 const other = who => (who === 'player' ? 'bot' : 'player');
 
 export class Hand {
-  constructor(seed, index) {
+  constructor(seed, index, rules = LATEST_RULES) {
+    if (!Object.hasOwn(RULES, rules)) throw new Error(`Unknown rules ${rules}`);
     this.seed = seed;
     this.index = index;
+    this.rules = rules;
     const deck = shuffle(newDeck(), rngFromSeed(`${seed}|hand${index}`));
     this.starter = index % 2 === 0 ? 'player' : 'bot';
     this.hands = { player: [], bot: [] };
@@ -24,7 +39,12 @@ export class Hand {
       this.hands[other(this.starter)].push(deck.pop());
     }
     this.discardPile = [deck.pop()];
-    this.stock = deck;
+    if (RULES[rules].sharedStock) {
+      this.piles = { player: deck, bot: deck };
+    } else {
+      this.piles = { [this.starter]: [], [other(this.starter)]: [] };
+      deck.reverse().forEach((c, i) => this.piles[i % 2 ? other(this.starter) : this.starter].unshift(c));
+    }
     this.turn = this.starter;
     this.phase = 'draw'; // 'draw' | 'discard' | 'over'
     this.takenFromDiscard = null;
@@ -40,12 +60,41 @@ export class Hand {
     return this.discardPile[this.discardPile.length - 1];
   }
 
+  get stock() {
+    const { player, bot: bots } = this.piles;
+    return player === bots ? player : [...bots, ...player];
+  }
+
+  get stockLeft() {
+    const { player, bot: bots } = this.piles;
+    return player === bots ? player.length : player.length + bots.length;
+  }
+
+  // The pile `who` draws from next (the other side's if their own has run out).
+  pileFor(who) {
+    return this.piles[who].length ? this.piles[who] : this.piles[other(who)];
+  }
+
+  // A copy to explore moves on. It doesn't record events.
+  clone() {
+    const h = Object.create(Hand.prototype);
+    Object.assign(h, this);
+    h.hands = { player: this.hands.player.slice(), bot: this.hands.bot.slice() };
+    const pile = this.piles.player.slice();
+    h.piles = { player: pile, bot: this.piles.bot === this.piles.player ? pile : this.piles.bot.slice() };
+    h.discardPile = this.discardPile.slice();
+    h.playerPicked = this.playerPicked.slice();
+    h.playerDiscarded = this.playerDiscarded.slice();
+    h.events = null;
+    return h;
+  }
+
   botContext() {
     return {
       discardPile: this.discardPile.slice(),
       playerPicked: this.playerPicked.filter(c => this.hands.player.includes(c)),
       playerDiscarded: this.playerDiscarded.slice(),
-      stockLeft: this.stock.length,
+      stockLeft: this.stockLeft,
     };
   }
 
@@ -59,7 +108,7 @@ export class Hand {
       this.takenFromDiscard = card;
       if (who === 'player') this.playerPicked.push(card);
     } else if (source === 'stock') {
-      card = this.stock.pop();
+      card = this.pileFor(who).pop();
       this.takenFromDiscard = null;
     } else {
       throw new Error(`Bad draw source ${source}`);
@@ -68,13 +117,13 @@ export class Hand {
     this.lastDrawn = card;
     this.phase = 'discard';
     if (who === 'player') this.moves += source === 'discard' ? '1' : '0';
-    this.events.push({ who, type: 'draw', source, card });
+    this.events?.push({ who, type: 'draw', source, card });
     return card;
   }
 
   // Deadwood the current player would have after discarding `card`.
   deadwoodAfterDiscard(card, who = this.turn) {
-    return analyze(this.hands[who].filter(c => c !== card)).deadwood;
+    return deadwoodOf(this.hands[who].filter(c => c !== card));
   }
 
   canDiscard(card, who = this.turn) {
@@ -96,24 +145,24 @@ export class Hand {
       this.moves += cardToChar(card) + (knock ? '!' : '');
       this.playerDiscarded.push(card);
     }
-    this.events.push({ who, type: 'discard', card, knock });
+    this.events?.push({ who, type: 'discard', card, knock });
     this.takenFromDiscard = null;
     this.lastDrawn = null;
 
     if (knock) return this.finishKnock(who);
-    if (this.stock.length <= 2) return this.finishDead();
+    if (this.stockLeft <= 2) return this.finishDead();
     this.turn = other(who);
     this.phase = 'draw';
   }
 
   botDraw() {
     if (this.turn !== 'bot' || this.phase !== 'draw') throw new Error('Not the bot’s draw');
-    return this.draw(bot.chooseDraw(this.hands.bot, this.botContext()));
+    return this.draw(RULES[this.rules].bot.chooseDraw(this.hands.bot, this.botContext()));
   }
 
   botDiscard() {
     if (this.turn !== 'bot' || this.phase !== 'discard') throw new Error('Not the bot’s discard');
-    const { card, knock } = bot.chooseDiscard(this.hands.bot, this.takenFromDiscard, this.botContext());
+    const { card, knock } = RULES[this.rules].bot.chooseDiscard(this.hands.bot, this.takenFromDiscard, this.botContext());
     this.discard(card, knock);
     return { card, knock };
   }
@@ -140,7 +189,7 @@ export class Hand {
       defense = { ...analyze(this.hands[defender]), laid: [] };
       type = 'gin'; winner = knocker; points = GIN_BONUS + defense.deadwood;
     } else {
-      defense = bestDefense(this.hands[defender], k.melds);
+      defense = RULES[this.rules].defense(this.hands[defender], k.melds);
       if (defense.deadwood <= k.deadwood) {
         type = 'undercut'; winner = defender; points = UNDERCUT_BONUS + (k.deadwood - defense.deadwood);
       } else {
@@ -159,12 +208,13 @@ export class Hand {
 }
 
 export class Match {
-  constructor(seed, numHands) {
+  constructor(seed, numHands, rules = LATEST_RULES) {
     this.seed = seed;
     this.numHands = numHands;
+    this.rules = rules;
     this.results = [];
     this.handMoves = [];
-    this.hand = new Hand(seed, 0);
+    this.hand = new Hand(seed, 0, rules);
   }
   get handIndex() { return this.results.length; }
   get total() { return this.results.reduce((a, r) => a + r.playerScore, 0); }
@@ -174,7 +224,7 @@ export class Match {
   recordHand() {
     this.results.push(this.hand.result);
     this.handMoves.push(this.hand.moves);
-    if (!this.over) this.hand = new Hand(this.seed, this.results.length);
+    if (!this.over) this.hand = new Hand(this.seed, this.results.length, this.rules);
   }
   get moveLog() { return this.handMoves.join('_'); }
   // Includes the hand in progress (or finished but not yet recorded).
@@ -185,11 +235,14 @@ export class Match {
 
 // Apply one hand's worth of player moves (bot turns are played automatically).
 // With partial=true the moves may stop mid-hand (used to resume a saved game).
-function applyHandMoves(h, m, partial) {
+// onStep(hand) is called at the start and after every draw and discard.
+function applyHandMoves(h, m, partial, onStep = () => {}) {
   let p = 0;
+  onStep(h);
   while (h.phase !== 'over') {
     if (h.turn === 'bot') {
       if (h.phase === 'draw') h.botDraw(); else h.botDiscard();
+      onStep(h);
       continue;
     }
     if (h.phase === 'draw') {
@@ -197,32 +250,39 @@ function applyHandMoves(h, m, partial) {
       const d = m[p++];
       if (d !== '0' && d !== '1') throw new Error('Bad draw code');
       h.draw(d === '1' ? 'discard' : 'stock');
+      onStep(h);
     }
     if (partial && p >= m.length) return;
     const card = charToCard(m[p++] ?? '');
     const knock = m[p] === '!';
     if (knock) p++;
     h.discard(card, knock);
+    onStep(h);
   }
   if (p !== m.length) throw new Error('Move log continues after the hand ended');
 }
 
+// Re-play one finished hand, watching each step.
+export function replayHand(seed, index, moves, rules, onStep) {
+  const h = new Hand(seed, index, rules);
+  applyHandMoves(h, moves, false, onStep);
+  return h;
+}
+
 // Re-play a full match from its move log. Throws if the log is invalid.
-export function replay(seed, numHands, moveLog) {
+export function replay(seed, numHands, moveLog, rules = LATEST_RULES) {
   const parts = moveLog.split('_');
   if (parts.length !== numHands) throw new Error('Move log has the wrong number of hands');
   const results = [];
   for (let i = 0; i < numHands; i++) {
-    const h = new Hand(seed, i);
-    applyHandMoves(h, parts[i], false);
-    results.push(h.result);
+    results.push(replayHand(seed, i, parts[i], rules).result);
   }
   return { results, total: results.reduce((a, r) => a + r.playerScore, 0) };
 }
 
 // Rebuild an in-progress match from a (possibly partial) move log.
-export function restoreMatch(seed, numHands, moveLog) {
-  const m = new Match(seed, numHands);
+export function restoreMatch(seed, numHands, moveLog, rules = LATEST_RULES) {
+  const m = new Match(seed, numHands, rules);
   const parts = moveLog ? moveLog.split('_') : [''];
   parts.forEach((part, i) => {
     const last = i === parts.length - 1;

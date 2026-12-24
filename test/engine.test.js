@@ -1,9 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Hand, Match, replay, restoreMatch } from '../js/engine.js';
-import { analyze, bestDefense } from '../js/melds.js';
-import { rngFromSeed } from '../js/rng.js';
-import { encodeChallenge, decodeChallenge } from '../js/share.js';
+import { readFileSync } from 'node:fs';
+import { Hand, Match, replay, restoreMatch, RULES, LATEST_RULES } from '../js/engine.js';
+import { analyze, bestDefense, deadwoodOf } from '../js/melds.js';
+import { greedyDefense } from '../js/legacy.js';
+import { rngFromSeed, shuffle } from '../js/rng.js';
+import { newDeck, rank, sumValues } from '../js/cards.js';
+import { encodeChallenge, decodeChallenge, mergePlayers, verifyPlayers, NewerLinkError } from '../js/share.js';
+import { solveHand } from '../js/solver.js';
+import { reviewHand, firstSplit } from '../js/review.js';
+import { matchLuck } from '../js/luck.js';
+import { dailySeed, dailyDay } from '../js/daily.js';
+import { greedy, playMatch, steady } from '../tools/players.js';
+import { slowAnalyze, slowDefense } from './reference.js';
 
 // Card helper: c('7h') -> int
 const S = { s: 0, h: 1, d: 2, c: 3 };
@@ -105,6 +114,160 @@ test('tampered move logs are rejected', () => {
 });
 
 test('challenge codes round-trip', () => {
-  const data = { seed: 'k3j', numHands: 3, players: [{ name: 'Ash ♥', moves: '0A_1B!_0C' }] };
+  const data = { seed: 'k3j', numHands: 3, rules: 2, players: [{ name: 'Ash ♥', moves: '0A_1B!_0C' }] };
   assert.deepEqual(decodeChallenge(encodeChallenge(data)), data);
+});
+
+// ---------- rules never change ----------
+
+for (const rules of Object.keys(RULES).map(Number)) {
+  test(`rules ${rules}: recorded games still replay to the same scores`, () => {
+    const games = JSON.parse(readFileSync(new URL(`./golden/rules-${rules}.json`, import.meta.url)));
+    assert.ok(games.length >= 160);
+    for (const [seed, log, scores] of games) {
+      assert.deepEqual(replay(seed, scores.length, log, rules).results.map(r => r.playerScore), scores, seed);
+    }
+  });
+}
+
+test('links keep the rules they were made with', () => {
+  const old = Buffer.from(JSON.stringify({ v: 1, s: 'abc', n: 1, p: [] })).toString('base64url');
+  assert.equal(decodeChallenge(old).rules, 1);
+  const code = v => Buffer.from(JSON.stringify({ v, s: 'abc', n: 1, p: [] })).toString('base64url');
+  assert.throws(() => decodeChallenge(code(LATEST_RULES + 1)), NewerLinkError);
+  for (const bad of [0, '1', null, 'constructor']) assert.throws(() => decodeChallenge(code(bad)), /Unrecognised/);
+});
+
+// ---------- meld maths ----------
+
+// Random hands, mostly drawn from few ranks and suits so melds overlap.
+function* randomHands(count, size, seed) {
+  const rng = rngFromSeed(seed);
+  for (let i = 0; i < count; i++) {
+    const ranks = [13, 9, 6][i % 3], cards = i % 2 ? 52 : 39;
+    yield shuffle(newDeck().filter(x => rank(x) < ranks && x < cards), rng).slice(0, size);
+  }
+}
+
+test('fast meld search matches the original, tie-breaks included', () => {
+  for (const size of [10, 11]) {
+    for (const hand of randomHands(3000, size, `melds${size}`)) {
+      const slow = slowAnalyze(hand);
+      assert.deepEqual(analyze(hand), slow);
+      assert.equal(deadwoodOf(hand), slow.deadwood);
+    }
+  }
+});
+
+test('lay-offs match a brute-force search', () => {
+  let laidOff = 0;
+  for (const cards of randomHands(4000, 17, 'defense')) {
+    const { melds } = analyze(cards.slice(0, 10));
+    const defender = cards.slice(10);
+    const d = bestDefense(defender, melds);
+    assert.equal(d.deadwood, slowDefense(defender, melds));
+    assert.equal(d.deadwood, sumValues(d.deadwoodCards));
+    assert.deepEqual([...d.melds.flat(), ...d.laid, ...d.deadwoodCards].sort(), defender.slice().sort());
+    if (d.laid.length) laidOff++;
+  }
+  assert.ok(laidOff > 200, `only ${laidOff} hands had lay-offs`);
+});
+
+test('a card that fits two melds is laid off where it helps most', () => {
+  const defender = cs('7h 8h Ks Qd 2c');
+  const melds = [cs('7s 7d 7c'), cs('4h 5h 6h')];
+  assert.equal(bestDefense(defender, melds).deadwood, 22);
+  assert.equal(bestDefense(defender, melds.toReversed()).deadwood, 22);
+  assert.equal(greedyDefense(defender, melds).deadwood, 30); // rules 1 keeps its mistake
+});
+
+// ---------- the deal ----------
+
+test('rules 2: your stock cards don’t depend on what anyone did before', () => {
+  for (let g = 0; g < 30; g++) {
+    const draws = [steady(), greedy, steady(0.8)].map((player, i) => {
+      const h = playMatch(`lanes${g}`, 1, player, `p${i}`).hand;
+      return who => h.events.filter(e => e.who === who && e.source === 'stock').map(e => e.card);
+    });
+    for (const who of ['player', 'bot']) {
+      const lists = draws.map(d => d(who)).sort((a, b) => b.length - a.length);
+      for (const l of lists) assert.deepEqual(l, lists[0].slice(0, l.length));
+    }
+  }
+});
+
+test('a side whose pile runs out draws from the other', () => {
+  const h = new Hand('empty', 0);
+  h.piles.player.length = 0;
+  const expected = h.piles.bot.at(-1);
+  assert.equal(h.draw('stock'), expected);
+});
+
+// ---------- standings ----------
+
+test('players sharing a name, or a line of play, all stay in the standings', () => {
+  const list = [{ name: 'Ash', moves: 'x' }];
+  assert.equal(mergePlayers(list, { name: 'Ash', moves: 'y' }).length, 2);
+  assert.equal(mergePlayers(list, { name: 'Sam', moves: 'x' }).length, 2);
+  assert.equal(mergePlayers(list, { name: 'Ash', moves: 'x' }).length, 1);
+  assert.equal(verifyPlayers('abc', 1, 2, [{ name: 'Ash', moves: '0Z9!' }])[0].valid, false);
+});
+
+// ---------- solver, luck, review, daily ----------
+
+test('the solver’s lines are real games and beat ordinary play', () => {
+  for (const rules of [1, 2]) {
+    for (const seed of ['k3', 'solve1']) {
+      const hands = [0, 1, 2].map(i => solveHand(seed, i, rules, 8));
+      const { results } = replay(seed, 3, hands.map(x => x.moves).join('_'), rules);
+      assert.deepEqual(results.map(r => r.playerScore), hands.map(x => x.score));
+      const ordinary = playMatch(seed, 3, steady(), seed, rules);
+      results.forEach((r, i) => assert.ok(r.playerScore >= ordinary.results[i].playerScore, `${seed} hand ${i}`));
+    }
+  }
+});
+
+test('the solver stops on a deck where both sides can swap discards forever', () => {
+  assert.ok(solveHand('k3', 1, 2, 30).score > 0);
+});
+
+test('luck averages out to about zero, and removing it narrows the spread', () => {
+  const raw = [], adjusted = [];
+  for (let g = 0; g < 500; g++) {
+    const m = playMatch(`luck${g}`, 2, steady(0.2), `l${g}`);
+    raw.push(m.total);
+    adjusted.push(m.total - matchLuck(m.seed, m.moveLog, m.rules));
+  }
+  const mean = xs => xs.reduce((a, x) => a + x, 0) / xs.length;
+  const sd = xs => Math.sqrt(mean(xs.map(x => (x - mean(xs)) ** 2)));
+  assert.ok(Math.abs(mean(raw) - mean(adjusted)) < 3, `mean luck ${mean(raw) - mean(adjusted)}`);
+  assert.ok(sd(adjusted) < 0.95 * sd(raw), `${sd(adjusted)} vs ${sd(raw)}`);
+});
+
+test('firstSplit finds the first choice two players made differently', () => {
+  let splits = 0;
+  for (let g = 0; g < 40; g++) {
+    const [a, b] = [steady(), steady(0.35)].map((p, i) => playMatch(`split${g}`, 1, p, `s${i}${g}`));
+    const [ra, rb] = [a, b].map(m => reviewHand(m.seed, 0, m.moveLog, m.rules));
+    assert.equal(ra.frames.length, ra.events.length + 1);
+    assert.equal(firstSplit(ra, ra), null);
+    const split = firstSplit(ra, rb);
+    assert.equal(split === null, a.moveLog === b.moveLog);
+    if (!split) continue;
+    splits++;
+    assert.equal(split.a.who, 'player');
+    assert.equal(split.b.who, 'player');
+    assert.deepEqual(ra.frames[split.step], rb.frames[split.step]); // same table, different choice
+  }
+  assert.ok(splits > 10);
+});
+
+test('daily decks: one per day, and the day can be read back', () => {
+  assert.equal(dailySeed('2026-12-24'), 'daily-2026-12-24-c'); // published days never change
+  for (const day of ['2020-01-01', '2026-12-24', '2027-03-28', '2099-12-31']) {
+    assert.equal(dailySeed(day), dailySeed(day));
+    assert.equal(dailyDay(dailySeed(day)), day);
+  }
+  assert.equal(dailyDay('daily-2026-12-20'), '2026-12-20'); // links from before decks were picked
+  assert.equal(dailyDay('k3jx92ab'), null);
 });

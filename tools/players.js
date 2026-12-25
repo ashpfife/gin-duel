@@ -21,6 +21,7 @@ const byDeadwood = h => h.hands.player.filter(c => h.canDiscard(c))
 // Plays exactly as one of the bots would.
 export const playAs = strategy => h => {
   h.draw(strategy.chooseDraw(h.hands.player, seenByPlayer(h)));
+  if (h.canBigGin()) return h.bigGin();
   const { card, knock } = strategy.chooseDiscard(h.hands.player, h.takenFromDiscard, seenByPlayer(h));
   h.discard(card, knock);
 };
@@ -28,6 +29,7 @@ export const playAs = strategy => h => {
 // Plays the original bot's strategy, but with probability `slip` throws a so-so card.
 export const steady = (slip = 0) => (h, rng) => {
   h.draw(bot.chooseDraw(h.hands.player, seenByPlayer(h)));
+  if (h.canBigGin()) return h.bigGin();
   const { card, knock } = bot.chooseDiscard(h.hands.player, h.takenFromDiscard, seenByPlayer(h));
   if (knock || rng() >= slip) return h.discard(card, knock);
   const others = byDeadwood(h).filter(o => o.card !== card).slice(0, 3);
@@ -37,6 +39,7 @@ export const steady = (slip = 0) => (h, rng) => {
 // Always draws from the stock, keeps the least deadwood, knocks as soon as possible.
 export const greedy = h => {
   h.draw('stock');
+  if (h.canBigGin()) return h.bigGin();
   const { card, deadwood } = byDeadwood(h)[0];
   h.discard(card, deadwood <= 10);
 };

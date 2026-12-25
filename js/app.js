@@ -1,6 +1,6 @@
 import { label, isRed, rank, suit, RANKS, SUITS, bySuitThenRank, byRankThenSuit } from './cards.js';
 import { analyze } from './melds.js';
-import { restoreMatch, RULES, LEVELS } from './engine.js';
+import { restoreMatch, RULES, LEVELS, DEFAULT_RULES, BIG_GIN_BONUS } from './engine.js';
 import { randomSeed } from './rng.js';
 import { decodeChallenge, verifyPlayers, mergePlayers, samePlayer, challengeUrl, NewerLinkError } from './share.js';
 import { dailySeed, dailyDay, dailyRules, dayName } from './daily.js';
@@ -75,13 +75,14 @@ function resultSentence(r) {
   switch (r.type) {
     case 'dead': return 'The stock ran out — nobody scores this hand.';
     case 'gin': return r.winner === 'player' ? `You went gin — ${pts}!` : `The bot went gin — ${pts}.`;
+    case 'bigGin': return r.winner === 'player' ? `Big gin! You melded all 11 cards — ${pts}!` : `The bot went big gin — ${pts}.`;
     case 'undercut': return r.winner === 'player'
       ? `You undercut the bot’s knock — ${pts}!`
       : `The bot undercut your knock — ${pts}.`;
     default: return r.winner === 'player' ? `You knocked and won ${pts}.` : `The bot knocked and won ${pts}.`;
   }
 }
-const typeTag = r => ({ dead: 'dead', gin: 'gin', undercut: 'undercut', knock: 'knock' }[r.type]);
+const typeTag = r => (r.type === 'bigGin' ? 'big gin' : r.type);
 
 // ---------- state ----------
 let state = { screen: 'home' };
@@ -183,7 +184,7 @@ function showHome() {
   document.getElementById('daily').addEventListener('click', () => begin(dailySeed(today), 3, dailyRules(today)));
 }
 
-function rulesHtml() {
+function rulesHtml(rules = DEFAULT_RULES) {
   return `<ul>
     <li><b>The duel:</b> you and your friend each play the bot on an identical deck — same deals, same stock cards. Your next stock card is the same whatever your friend did, and the bot has no randomness, so any difference in the result comes from your decisions.</li>
     <li><b>Your score</b> is points you win minus points the bot wins across all hands. Higher beats your friend.</li>
@@ -191,6 +192,7 @@ function rulesHtml() {
     <li><b>Melds</b> are sets (3–4 of a rank) or runs (3+ in a suit, ace low). Your hand is arranged into the best melds automatically. Everything else is <b>deadwood</b> (face cards 10, ace 1).</li>
     <li><b>Knock</b> when your deadwood is 10 or less after discarding. The defender lays off cards onto your melds, then you win the difference in deadwood.</li>
     <li><b>Gin</b> (0 deadwood) scores 25 + the opponent’s deadwood, no lay-offs. An <b>undercut</b> (defender’s deadwood ≤ knocker’s) gives the defender 25 + the difference.</li>
+    ${RULES[rules].bigGin ? `<li><b>Big gin:</b> if your draw leaves all 11 cards melded, you can end the hand without discarding. It scores ${BIG_GIN_BONUS} + the opponent’s deadwood, no lay-offs.</li>` : ''}
     <li>If the stock gets down to 2 cards, the hand is dead and nobody scores.</li>
   </ul>`;
 }
@@ -217,7 +219,7 @@ function showIntro(data) {
       <button class="btn primary big" type="submit">Play this deck</button>
       <a class="btn ghost" href="./">Start my own duel instead</a>
     </form>
-    <details class="rules"><summary>How it works</summary>${rulesHtml()}</details>
+    <details class="rules"><summary>How it works</summary>${rulesHtml(data.rules)}</details>
   </section>`;
   document.getElementById('introForm').addEventListener('submit', e => {
     e.preventDefault();
@@ -253,6 +255,7 @@ function openingMessage() {
   if (last) {
     return last.who === 'bot' && last.type === 'discard'
       ? `The bot discarded the ${label(last.card)}. Your turn — draw a card.`
+      : h.canBigGin('player') ? 'All 11 cards are melded: that’s big gin!'
       : h.phase === 'discard' ? 'Choose a card to discard.' : 'Your turn — draw a card.';
   }
   return h.starter === 'player'
@@ -276,10 +279,10 @@ function scheduleBot() {
       : 'The bot drew from the stock.';
     renderGame();
     botTimer = setTimeout(() => {
-      const { card, knock } = h.botDiscard();
+      const { card, knock, bigGin } = h.botDiscard();
       state.botBusy = false;
       if (h.phase === 'over') {
-        state.message = knock ? `The bot knocked, discarding the ${label(card)}.` : 'The stock ran out.';
+        state.message = bigGin ? 'The bot went big gin.' : knock ? `The bot knocked, discarding the ${label(card)}.` : 'The stock ran out.';
       } else {
         state.message = `The bot discarded the ${label(card)}. Your turn — draw a card.`;
       }
@@ -294,8 +297,8 @@ function onDraw(source) {
   if (state.botBusy || h.turn !== 'player' || h.phase !== 'draw') return;
   const c = h.draw(source);
   state.selected = null;
-  state.message = source === 'discard'
-    ? `You took the ${label(c)}. Now discard a card (not the ${label(c)}).`
+  state.message = h.canBigGin() ? `You ${source === 'discard' ? 'took' : 'drew'} the ${label(c)}. All 11 cards are melded: that’s big gin!`
+    : source === 'discard' ? `You took the ${label(c)}. Now discard a card (not the ${label(c)}).`
     : `You drew the ${label(c)}. Now choose a card to discard.`;
   saveProgress();
   renderGame();
@@ -325,6 +328,16 @@ function doDiscard(knock) {
   }
   state.message = `You discarded the ${label(c)}.`;
   scheduleBot();
+}
+
+function doBigGin() {
+  const h = state.match.hand;
+  if (state.botBusy || !h.canBigGin('player')) return;
+  h.bigGin();
+  state.selected = null;
+  state.message = 'You went big gin!';
+  saveProgress();
+  renderGame();
 }
 
 function nextHand() {
@@ -401,6 +414,7 @@ function renderGame() {
         })}
       </div>
       <div class="actions">
+        ${canPick && h.canBigGin() ? '<button type="button" class="btn primary" id="bigGinBtn">Big gin!</button>' : ''}
         ${canPick && selected != null ? `
           <span class="hint">Deadwood after: <b>${after}</b></span>
           <button type="button" class="btn" id="discardBtn">Discard ${label(selected)}</button>
@@ -422,6 +436,7 @@ function renderGame() {
   app.querySelectorAll('.hand .card').forEach(el => el.addEventListener('click', () => onCard(Number(el.dataset.card))));
   document.getElementById('discardBtn')?.addEventListener('click', () => doDiscard(false));
   document.getElementById('knockBtn')?.addEventListener('click', () => doDiscard(true));
+  document.getElementById('bigGinBtn')?.addEventListener('click', doBigGin);
   document.getElementById('nextBtn')?.addEventListener('click', nextHand);
 }
 
@@ -447,6 +462,7 @@ function handOverHtml(h) {
     ${side('bot', 'Bot')}
     ${r.type === 'knock' || r.type === 'undercut' ? `<p class="math">${r.knocker === 'player' ? 'Your' : 'Bot’s'} deadwood ${r[r.knocker].deadwood} vs ${r.knocker === 'player' ? 'bot’s' : 'your'} ${r[r.knocker === 'player' ? 'bot' : 'player'].deadwood} after lay-offs${r.type === 'undercut' ? ' → undercut bonus 25' : ''}.${r[r.knocker === 'player' ? 'bot' : 'player'].laid.length ? ' <span class="laid-key">Blue</span> = laid off.' : ''}</p>` : ''}
     ${r.type === 'gin' ? '<p class="math">Gin bonus 25 + opponent’s deadwood</p>' : ''}
+    ${r.type === 'bigGin' ? `<p class="math">Big gin bonus ${BIG_GIN_BONUS} + opponent’s deadwood</p>` : ''}
     <p class="running">Running total: <b class="${state.match.total + r.playerScore >= 0 ? 'pos' : 'neg'}">${signed(state.match.total + r.playerScore)}</b></p>
     <button type="button" class="btn primary big" id="nextBtn">${last ? 'See how you did' : 'Next hand'}</button>
   </div></div>`;
@@ -516,7 +532,7 @@ function showResults(seed, numHands, rules) {
       ${navigator.share ? '<button class="btn" id="nativeShare" type="button">Share…</button>' : ''}
     </div>
     <div class="row-buttons"><a class="btn ghost" href="./" id="newBtn">Start a new duel</a></div>
-    <details class="rules"><summary>How scoring works</summary>${rulesHtml()}</details>
+    <details class="rules"><summary>How scoring works</summary>${rulesHtml(rules)}</details>
   </section>`;
 
   const shareText = `I scored ${signed(me.total)} against the ${RULES[rules].level ? botName(rules) : 'bot'} in Gin Duel. Same deck — can you beat me?`;
@@ -626,7 +642,7 @@ function watchHand({ name, seed, index, rules, moves, step }) {
       ${side(f.bot, 'Bot', next?.who === 'bot')}
       <div class="watch-table"><span>Stock: ${f.stockLeft}</span><span>Discard</span>${f.discardCount ? cardHtml(f.discardTop, { attrs: 'tabindex="-1"' }) : '<div class="card empty"></div>'}</div>
       ${side(f.player, name, next?.who === 'player')}
-      <p class="status yours" role="status">${step === last ? `${result.type === 'dead' ? 'The stock ran out' : `${prev.who === 'bot' ? 'The bot' : esc(name)} ${result.type === 'gin' ? 'went gin' : 'knocked'}`}. Score: ${signed(result.playerScore)}`
+      <p class="status yours" role="status">${step === last ? `${result.type === 'dead' ? 'The stock ran out' : `${prev.who === 'bot' ? 'The bot' : esc(name)} ${{ gin: 'went gin', bigGin: 'went big gin' }[result.type] ?? 'knocked'}`}. Score: ${signed(result.playerScore)}`
         : prev ? `${esc(who(prev))} ${esc(describe(prev))}.` : 'The deal.'}</p>
       <div class="watch-controls">
         <button type="button" class="btn" data-go="start" ${step === 0 ? 'disabled' : ''}>Start</button>

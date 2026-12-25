@@ -39,6 +39,11 @@ export function solveHand(seed, index, rules, width = 30) {
       for (const source of ['stock', 'discard']) {
         const drawn = state.clone();
         drawn.draw(source);
+        if (drawn.canBigGin()) { // always beats going gin with the same cards
+          drawn.bigGin();
+          finished(drawn);
+          continue;
+        }
         for (const card of drawn.hands.player) {
           if (!drawn.canDiscard(card)) continue;
           const deadwood = drawn.deadwoodAfterDiscard(card);

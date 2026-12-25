@@ -26,6 +26,7 @@ You play a game against the bot, then send a link to someone else. They play the
 - Melds are sets (3–4 of a rank) or runs (3+ in a suit, ace low). The game arranges your hand into the best melds automatically. Unmelded cards are deadwood (A = 1, face cards = 10).
 - **Knock** with 10 or less deadwood. The defender lays off cards onto the knocker's melds, and the knocker scores the difference.
 - **Gin** (0 deadwood) scores 25 + the opponent's deadwood, with no lay-offs.
+- **Big gin** (all 11 cards melded after a draw) ends the hand without a discard and scores 31 + the opponent's deadwood, with no lay-offs.
 - **Undercut**: if the defender's deadwood is less than or equal to the knocker's, the defender scores 25 + the difference.
 - If the stock gets down to 2 cards, the hand is dead and nobody scores.
 
@@ -61,6 +62,7 @@ Links replay move logs, so changing any of these would break links people have a
 | 3 | Beginner bot: collects pairs, grabs hopeful discards, ignores what you take |
 | 4 | Regular bot: counts cards and watches what you take, but knocks as soon as it can |
 | 5 | Expert bot: plays the odds, guards its discards, and waits for gin when it's close |
+| 6, 7, 8 | Beginner, Regular and Expert with big gin |
 
 At every level, a bot with no draws left throws its highest loose card, and on its last turn it knocks if it can. The levels were set by simulation (`node tools/measure-bots.js`), not from records of real players.
 

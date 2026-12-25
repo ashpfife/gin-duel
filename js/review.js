@@ -31,6 +31,7 @@ export function firstSplit(a, b) {
 
 // "took the 7♥", "drew from the stock", "threw the K♣", "knocked, throwing the K♣"
 export function describe(e) {
+  if (e.type === 'bigGin') return 'went big gin';
   if (e.type === 'draw') return e.source === 'discard' ? `took the ${label(e.card)}` : 'drew from the stock';
   return e.knock ? `knocked, throwing the ${label(e.card)}` : `threw the ${label(e.card)}`;
 }

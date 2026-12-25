@@ -8,7 +8,7 @@ import { rngFromSeed, shuffle } from '../js/rng.js';
 import { newDeck, rank, sumValues, value } from '../js/cards.js';
 import { encodeChallenge, decodeChallenge, mergePlayers, verifyPlayers, NewerLinkError } from '../js/share.js';
 import { solveHand } from '../js/solver.js';
-import { reviewHand, firstSplit } from '../js/review.js';
+import { reviewHand, firstSplit, describe } from '../js/review.js';
 import { matchLuck } from '../js/luck.js';
 import { dailySeed, dailyDay, dailyRules } from '../js/daily.js';
 import { greedy, playAs, playMatch, steady } from '../tools/players.js';
@@ -124,9 +124,13 @@ for (const rules of Object.keys(RULES).map(Number)) {
   test(`rules ${rules}: recorded games still replay to the same scores`, () => {
     const games = JSON.parse(readFileSync(new URL(`./golden/rules-${rules}.json`, import.meta.url)));
     assert.ok(games.length >= 160);
+    let bigGins = 0;
     for (const [seed, log, scores] of games) {
-      assert.deepEqual(replay(seed, scores.length, log, rules).results.map(r => r.playerScore), scores, seed);
+      const { results } = replay(seed, scores.length, log, rules);
+      assert.deepEqual(results.map(r => r.playerScore), scores, seed);
+      bigGins += results.filter(r => r.type === 'bigGin').length;
     }
+    assert.equal(bigGins >= 6, !!RULES[rules].bigGin);
   });
 }
 
@@ -136,6 +140,65 @@ test('links keep the rules they were made with', () => {
   const code = v => Buffer.from(JSON.stringify({ v, s: 'abc', n: 1, p: [] })).toString('base64url');
   assert.throws(() => decodeChallenge(code(LATEST_RULES + 1)), NewerLinkError);
   for (const bad of [0, '1', null, 'constructor']) assert.throws(() => decodeChallenge(code(bad)), /Unrecognised/);
+});
+
+// ---------- big gin ----------
+
+// A hand one draw from big gin: 10 cards held, `next` on top of the stock.
+function nearBigGin(who, rules, next = '9s') {
+  const h = new Hand('big', who === 'player' ? 0 : 1, rules);
+  h.hands[who] = cs('As 2s 3s 4s 7d 8d 9d 10d 9h 9c');
+  h.hands[who === 'player' ? 'bot' : 'player'] = cs('Kh Qh 2c 4c 6c 8c 10c Qc 3h 5h');
+  h.piles = { player: [c('Jh'), c(next)], bot: [c('Js'), c(next)] };
+  h.discardPile = [c('Kc')];
+  return h;
+}
+const BIG_GIN_RULES = Object.values(LEVELS);
+
+test('big gin: all 11 cards melded ends the hand for 31 plus their deadwood', () => {
+  for (const rules of BIG_GIN_RULES) {
+    const h = nearBigGin('player', rules);
+    h.draw('stock');
+    assert.equal(h.canBigGin(), true);
+    h.bigGin();
+    const loose = deadwoodOf(h.hands.bot);
+    assert.equal(h.phase, 'over');
+    assert.deepEqual([h.result.type, h.result.winner, h.result.points], ['bigGin', 'player', 31 + loose]);
+    assert.equal(h.result.player.melds.flat().length, 11);
+    assert.deepEqual(h.result.bot.laid, []);
+    assert.equal(h.moves, '0*');
+  }
+});
+
+test('big gin: works with a card taken from the discard pile, and is optional', () => {
+  const h = nearBigGin('player', LEVELS.regular);
+  h.discardPile = [c('9s')];
+  h.draw('discard');
+  assert.equal(h.canBigGin(), true);
+  h.discard(c('4s'), true); // ordinary gin instead
+  assert.deepEqual([h.result.type, h.result.points], ['gin', 25 + deadwoodOf(h.hands.bot)]);
+});
+
+test('big gin: every level of bot calls it', () => {
+  for (const rules of BIG_GIN_RULES) {
+    const h = nearBigGin('bot', rules);
+    h.botTurn();
+    assert.deepEqual([h.result.type, h.result.winner], ['bigGin', 'bot']);
+    assert.equal(h.result.playerScore, -31 - deadwoodOf(h.hands.player));
+  }
+});
+
+test('big gin: refused with a loose card, before drawing, or under older rules', () => {
+  const loose = nearBigGin('player', LEVELS.regular, 'Qs');
+  assert.throws(() => loose.bigGin(), /Not a big gin/);
+  loose.draw('stock');
+  assert.throws(() => loose.bigGin(), /Not a big gin/);
+  for (const rules of [1, 2, 3, 4, 5]) {
+    const h = nearBigGin('player', rules);
+    h.draw('stock');
+    assert.throws(() => h.bigGin(), /Not a big gin/);
+  }
+  assert.throws(() => replay('abc', 1, '0*'), /Not a big gin/);
 });
 
 // ---------- skill levels ----------
@@ -281,6 +344,25 @@ test('the solver stops on a deck where both sides can swap discards forever', ()
   assert.ok(solveHand('k3', 1, 2, 30).score > 0);
 });
 
+test('big gins in real games replay, resume, review and link correctly', () => {
+  const found = { player: 0, bot: 0 };
+  for (let g = 0; g < 4000 && !(found.player && found.bot); g++) {
+    const m = playMatch(`biggin${g}`, 1, playAs(RULES[LEVELS.expert].bot), '', LEVELS.beginner);
+    if (m.results[0].type !== 'bigGin') continue;
+    found[m.results[0].winner]++;
+    const [p] = verifyPlayers(m.seed, 1, m.rules, decodeChallenge(encodeChallenge(
+      { seed: m.seed, numHands: 1, rules: m.rules, players: [{ name: 'Ash', moves: m.moveLog }] })).players);
+    assert.deepEqual([p.valid, p.total], [true, m.total]);
+    assert.equal(restoreMatch(m.seed, 1, m.moveLog, m.rules).hand.result.type, 'bigGin');
+    const { events, frames } = reviewHand(m.seed, 0, m.moveLog, m.rules);
+    assert.equal(describe(events.at(-1)), 'went big gin');
+    assert.equal(frames.length, events.length + 1);
+    assert.ok(Number.isFinite(matchLuck(m.seed, m.moveLog, m.rules)));
+    assert.ok(solveHand(m.seed, 0, m.rules, 8).score >= m.total);
+  }
+  assert.ok(found.player && found.bot, JSON.stringify(found));
+});
+
 test('luck averages out to about zero, and removing it narrows the spread', () => {
   const raw = [], adjusted = [];
   for (let g = 0; g < 500; g++) {
@@ -319,7 +401,8 @@ test('daily decks: one per day, and the day can be read back', () => {
     assert.equal(dailyDay(dailySeed(day)), day);
   }
   assert.equal(dailyRules('2026-12-25'), 2); // links to published days keep their bot
-  assert.equal(dailyRules('2026-12-26'), LEVELS.regular);
+  assert.equal(dailyRules('2026-12-26'), 4);
+  assert.equal(dailyRules('2026-12-27'), 7);
   assert.equal(dailyDay('daily-2026-12-20'), '2026-12-20'); // links from before decks were picked
   assert.equal(dailyDay('k3jx92ab'), null);
 });

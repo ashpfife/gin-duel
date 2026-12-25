@@ -9,6 +9,7 @@ import * as bot from './bot.js';
 import { makeBot, SKILLS } from './bots.js';
 
 export const GIN_BONUS = 25;
+export const BIG_GIN_BONUS = 31;
 export const UNDERCUT_BONUS = 25;
 export const KNOCK_LIMIT = 10;
 
@@ -19,19 +20,27 @@ export const KNOCK_LIMIT = 10;
 //   later stock card. Otherwise each side has its own pile, and your nth stock
 //   card is the same whatever anyone did before it.
 //   level: the bot's skill level, for versions that have one.
-const skilled = level => ({ level, bot: makeBot(SKILLS[level]), defense: bestDefense, sharedStock: false });
+//   bigGin: melding all 11 cards ends the hand without a discard.
+const skilled = (level, bigGin = false) =>
+  ({ level, bot: makeBot(SKILLS[level]), defense: bestDefense, sharedStock: false, bigGin });
 export const RULES = {
   1: { bot, defense: greedyDefense, sharedStock: true },
   2: { bot, defense: bestDefense, sharedStock: false },
   3: skilled('beginner'),
   4: skilled('regular'),
   5: skilled('expert'),
+  6: skilled('beginner', true),
+  7: skilled('regular', true),
+  8: skilled('expert', true),
 };
-export const LATEST_RULES = 5;
+export const LATEST_RULES = 8;
 
 // The rules for new games at each level.
-export const LEVELS = { beginner: 3, regular: 4, expert: 5 };
+export const LEVELS = { beginner: 6, regular: 7, expert: 8 };
 export const DEFAULT_RULES = LEVELS.regular;
+
+// Stands in for a discard in the move log.
+const BIG_GIN_MOVE = '*';
 
 const other = who => (who === 'player' ? 'bot' : 'player');
 
@@ -165,13 +174,34 @@ export class Hand {
     this.phase = 'draw';
   }
 
+  // All 11 cards melded: the hand can end right away, with nothing discarded.
+  canBigGin(who = this.turn) {
+    return !!RULES[this.rules].bigGin && this.phase === 'discard' && this.turn === who &&
+      deadwoodOf(this.hands[who]) === 0;
+  }
+
+  bigGin() {
+    const who = this.turn;
+    if (!this.canBigGin(who)) throw new Error('Not a big gin');
+    if (who === 'player') this.moves += BIG_GIN_MOVE;
+    this.events?.push({ who, type: 'bigGin' });
+    this.takenFromDiscard = null;
+    this.lastDrawn = null;
+    return this.finishKnock(who);
+  }
+
   botDraw() {
     if (this.turn !== 'bot' || this.phase !== 'draw') throw new Error('Not the bot’s draw');
     return this.draw(RULES[this.rules].bot.chooseDraw(this.hands.bot, this.botContext()));
   }
 
+  // Returns { card, knock }, or { bigGin: true } if the bot didn't discard.
   botDiscard() {
     if (this.turn !== 'bot' || this.phase !== 'discard') throw new Error('Not the bot’s discard');
+    if (this.canBigGin('bot')) {
+      this.bigGin();
+      return { bigGin: true };
+    }
     const { card, knock } = RULES[this.rules].bot.chooseDiscard(this.hands.bot, this.takenFromDiscard, this.botContext());
     this.discard(card, knock);
     return { card, knock };
@@ -197,7 +227,9 @@ export class Hand {
     let type, winner, points, defense;
     if (k.deadwood === 0) {
       defense = { ...analyze(this.hands[defender]), laid: [] };
-      type = 'gin'; winner = knocker; points = GIN_BONUS + defense.deadwood;
+      const big = this.hands[knocker].length === 11;
+      type = big ? 'bigGin' : 'gin'; winner = knocker;
+      points = (big ? BIG_GIN_BONUS : GIN_BONUS) + defense.deadwood;
     } else {
       defense = RULES[this.rules].defense(this.hands[defender], k.melds);
       if (defense.deadwood <= k.deadwood) {
@@ -263,6 +295,12 @@ function applyHandMoves(h, m, partial, onStep = () => {}) {
       onStep(h);
     }
     if (partial && p >= m.length) return;
+    if (m[p] === BIG_GIN_MOVE) {
+      p++;
+      h.bigGin();
+      onStep(h);
+      continue;
+    }
     const card = charToCard(m[p++] ?? '');
     const knock = m[p] === '!';
     if (knock) p++;
